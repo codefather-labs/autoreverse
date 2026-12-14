@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hello Calc</string>
+    <string name="compute_label">Compute</string>
+    <string name="error_div_zero">Division by zero</string>
+</resources>

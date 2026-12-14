@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dist-electron/
+.autoreverse-tmp/
+test-corpus/dist/
+test-corpus/.build/
+*.log
+.DS_Store

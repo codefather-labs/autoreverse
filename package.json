@@ -1,0 +1,43 @@
+{
+  "name": "autoreverse",
+  "version": "0.1.0",
+  "description": "Linux desktop APK reverse-engineering suite targeting 1:1 functional equivalence",
+  "private": true,
+  "type": "module",
+  "main": "dist-electron/electron/main.js",
+  "scripts": {
+    "dev:renderer": "vite",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json && node -e \"const fs=require('fs');fs.mkdirSync('dist-electron',{recursive:true});fs.writeFileSync('dist-electron/package.json',JSON.stringify({type:'commonjs'}))\"",
+    "build": "npm run build:renderer && npm run build:electron",
+    "start": "npm run build && electron .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "build:corpus": "tsx scripts/build-test-apks.ts",
+    "benchmark": "tsx src/cli/index.ts benchmark",
+    "reverse": "tsx src/cli/index.ts reverse"
+  },
+  "dependencies": {
+    "@monaco-editor/react": "^4.7.0",
+    "adm-zip": "^0.5.16",
+    "diff": "^8.0.2",
+    "fast-xml-parser": "^5.0.8",
+    "lucide-react": "^0.511.0",
+    "monaco-editor": "^0.52.2",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "^0.5.7",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "electron": "^36.2.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.3"
+  }
+}

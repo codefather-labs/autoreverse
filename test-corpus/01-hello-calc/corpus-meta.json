@@ -1,0 +1,7 @@
+{
+  "id": "01-hello-calc",
+  "name": "Hello Calc (Java + Resources + Generics + Enum)",
+  "packageName": "com.autoreverse.hellocalc",
+  "behaviorMainClass": "com.autoreverse.hellocalc.BehaviorSuite",
+  "stripDebugInfo": false
+}

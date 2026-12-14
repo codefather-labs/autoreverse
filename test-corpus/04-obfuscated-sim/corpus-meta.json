@@ -1,0 +1,7 @@
+{
+  "id": "04-obfuscated-sim",
+  "name": "Obfuscated Sim (R8-style Mangled Identifiers + Stripped Debug Info)",
+  "packageName": "com.autoreverse.obfsim",
+  "behaviorMainClass": "com.autoreverse.obfsim.BehaviorSuite",
+  "stripDebugInfo": true
+}

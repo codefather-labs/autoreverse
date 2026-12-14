@@ -1,0 +1,7 @@
+{
+  "id": "02-notes-complex",
+  "name": "Notes Complex (Multi-Package + Lambdas + Switch-String + Assets + Components)",
+  "packageName": "com.autoreverse.notes",
+  "behaviorMainClass": "com.autoreverse.notes.BehaviorSuite",
+  "stripDebugInfo": false
+}

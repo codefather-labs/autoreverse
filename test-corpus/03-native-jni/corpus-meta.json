@@ -1,0 +1,12 @@
+{
+  "id": "03-native-jni",
+  "name": "Native JNI (Java + Real Compiled x86_64 C Shared Library)",
+  "packageName": "com.autoreverse.nativejni",
+  "behaviorMainClass": "com.autoreverse.nativejni.BehaviorSuite",
+  "stripDebugInfo": false,
+  "nativeLib": {
+    "name": "nativecalc",
+    "abi": "x86_64",
+    "sources": ["app/src/main/cpp/nativecalc.c"]
+  }
+}
