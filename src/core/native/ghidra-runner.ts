@@ -128,6 +128,10 @@ export function generateCMakeLists(
 
 export function resolveDefaultGhidraScriptDir(): string {
   const candidates: string[] = [path.resolve(process.cwd(), 'scripts', 'ghidra')];
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resourcesPath) {
+    candidates.push(path.resolve(resourcesPath, 'scripts', 'ghidra'));
+  }
   if (typeof __dirname !== 'undefined') {
     candidates.push(
       path.resolve(__dirname, '../../../scripts/ghidra'),

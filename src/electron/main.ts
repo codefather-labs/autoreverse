@@ -355,6 +355,7 @@ function registerIpcHandlers(): void {
 }
 
 async function createMainWindow(): Promise<void> {
+  const iconPath = path.join(repoRoot, 'assets', 'autoreverse-icon.png');
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
@@ -362,6 +363,7 @@ async function createMainWindow(): Promise<void> {
     minHeight: 700,
     backgroundColor: '#0b0f17',
     title: 'AutoReverse — Linux APK Reverse-Engineering Studio',
+    ...(fsSync.existsSync(iconPath) ? { icon: iconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

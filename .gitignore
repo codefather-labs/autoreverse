@@ -1,6 +1,8 @@
 node_modules/
 dist/
 dist-electron/
+release/
+.harness/
 .autoreverse-tmp/
 test-corpus/dist/
 test-corpus/.build/

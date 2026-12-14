@@ -1,0 +1,32 @@
+name: Feature Request
+description: Propose an improvement to the decompiler pipeline, native analyzer, or desktop UI
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What workflow or reverse-engineering challenge would this feature improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the ideal behavior, CLI option, or UI change.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component Area
+      options:
+        - Core Decompiler / Reconstructor (Deterministic)
+        - Native .so / Ghidra Headless
+        - Optional AI Deobfuscation Layer
+        - Desktop UI / Code Explorer
+        - Benchmark Studio / CLI
+        - Packaging / Linux Distribution
+    validations:
+      required: true

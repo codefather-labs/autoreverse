@@ -1,0 +1,46 @@
+name: Bug Report
+description: Report a crash, decompilation failure, OOM, or UI issue in AutoReverse
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill out the details below so we can reproduce and fix it quickly.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and which stage failed (Inspect, Decompile, Reconstruct, Native .so, AI Layer, or UI).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open AutoReverse
+        2. Select APK (size, DEX count, native .so count)
+        3. Click Start Reverse...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs / Error Output
+      description: Paste any relevant log lines from the Pipeline Progress console or terminal.
+      render: shell
+  - type: input
+    id: version
+    attributes:
+      label: AutoReverse Version
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Linux Environment
+      placeholder: "Ubuntu 24.04 x86_64, 16 GB RAM, Java 21, Node 22"
+    validations:
+      required: true
