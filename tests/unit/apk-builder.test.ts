@@ -23,7 +23,7 @@ afterEach(async () => {
 describe('ApkBuilder unit tests', () => {
   it('resolves canonical Android project paths', () => {
     const base = path.resolve('/work/sample');
-    const p = resolveAndroidProjectPaths('/work/sample');
+    const p = resolveAndroidProjectPaths(base);
     expect(p.manifestPath).toBe(path.join(base, 'app', 'src', 'main', 'AndroidManifest.xml'));
     expect(p.resDir).toBe(path.join(base, 'app', 'src', 'main', 'res'));
     expect(p.javaDir).toBe(path.join(base, 'app', 'src', 'main', 'java'));

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ProjectManager } from '../../src/core/workspace/project-manager.js';
 
 const tempDirs: string[] = [];
+const openManagers: ProjectManager[] = [];
 
 async function makeTempDir(prefix: string): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -15,6 +16,9 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
+  for (const pm of openManagers.splice(0)) {
+    pm.close();
+  }
   await Promise.all(tempDirs.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })));
 });
 
@@ -36,6 +40,7 @@ describe('ProjectManager unit tests', () => {
     await fs.writeFile(path.join(wsB, 'settings.gradle'), "rootProject.name='b'");
 
     const pm = new ProjectManager({ registryPath, projectsRootDir: root });
+    openManagers.push(pm);
     const recA = await pm.importExistingWorkspace(wsA, { apkPath: '/tmp/a.apk', name: 'App A' });
     const recB = await pm.importExistingWorkspace(wsB, { apkPath: '/tmp/b.apk', name: 'App B' });
 
@@ -71,6 +76,7 @@ describe('ProjectManager unit tests', () => {
       registryPath: path.join(root, 'projects.json'),
       projectsRootDir: root,
     });
+    openManagers.push(pm);
     const rec = await pm.importExistingWorkspace(ws, { name: 'Demo' });
     const zipDest = path.join(root, 'out', 'demo.zip');
     const exported = await pm.exportProjectZip(rec.id, zipDest);

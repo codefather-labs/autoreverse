@@ -164,12 +164,18 @@ async function runVersionProbe(
     let settled = false;
     let out = '';
     const spec = resolveSpawnSpec(bin, args, platform, env);
-    const child = spawn(spec.command, spec.args, {
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments,
-    });
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(spec.command, spec.args, {
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        windowsVerbatimArguments: spec.windowsVerbatimArguments,
+      });
+    } catch {
+      resolve(undefined);
+      return;
+    }
 
     const timer = setTimeout(() => {
       if (settled) return;

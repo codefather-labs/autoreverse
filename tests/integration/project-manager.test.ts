@@ -168,6 +168,7 @@ describe('ProjectManager integration (mocked batch queue + error isolation + reb
       'pipeline:batch_complete',
       'pipeline:project_rebuilt',
     ]);
+    pm.close();
   });
 
   it('migrates legacy v0.1.0 SQLite DB cleanly and routes mixed APK + Desktop targets in enqueueBatch', async () => {

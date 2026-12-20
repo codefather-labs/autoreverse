@@ -65,7 +65,7 @@ describe('ApkBuilder corpus integration (mocked tools + callback)', () => {
 
     const executedCmds: string[] = [];
     const mockRunner: CommandRunner = async (cmd, args) => {
-      const name = path.basename(cmd);
+      const name = path.basename(cmd).replace(/\.(exe|bat|cmd)$/i, '');
       executedCmds.push(`${name}:${args[0] ?? ''}`);
       if (name === 'java') {
         return { stdout: 'result=42\n', stderr: '' };
