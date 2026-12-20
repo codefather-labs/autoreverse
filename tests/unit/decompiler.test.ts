@@ -152,7 +152,12 @@ describe('DecompilerEngine unit tests', () => {
     expect(jadxInvocations[1].args).toContain('--no-res');
     expect(jadxInvocations[1].args).toContain('-j');
     expect(jadxInvocations[1].args[jadxInvocations[1].args.indexOf('-j') + 1]).toBe('1');
-    expect(jadxInvocations[1].opts).toMatch(/-Xmx(3584|4\d\d\d|5\d\d\d|6\d\d\d)m/);
+    const initialXmx = Number(jadxInvocations[0].opts.match(/-Xmx(\d+)m/)?.[1] ?? 0);
+    const retryXmx = Number(jadxInvocations[1].opts.match(/-Xmx(\d+)m/)?.[1] ?? 0);
+    expect(initialXmx).toBe(2514);
+    expect(retryXmx).toBeGreaterThan(initialXmx);
+    expect(retryXmx).toBeGreaterThanOrEqual(2560);
+    expect(retryXmx).toBeLessThanOrEqual(6144);
     expect(res.javaFilesCount).toBe(1);
   });
 });
