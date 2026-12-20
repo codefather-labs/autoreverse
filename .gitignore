@@ -8,6 +8,5 @@ test-corpus/dist/
 test-corpus/.build/
 test-corpus-desktop/dist/
 docs/screenshots/desktop-multiplatform-ui.png
-docs/screenshots/desktop-symbol-table-ui.png
 *.log
 .DS_Store
