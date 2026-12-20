@@ -153,13 +153,24 @@ export async function whichBinary(
   return undefined;
 }
 
-async function runVersionProbe(
+export interface VersionProbeResult {
+  ok: boolean;
+  code: number | null;
+  line?: string;
+  output: string;
+}
+
+export function isMacOsJavaRuntimeStubOutput(output: string): boolean {
+  return /unable to locate a java runtime/i.test(output);
+}
+
+async function runVersionProbeDetailed(
   bin: string,
   args: string[],
   timeoutMs = 8000,
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env
-): Promise<string | undefined> {
+): Promise<VersionProbeResult> {
   return new Promise((resolve) => {
     let settled = false;
     let out = '';
@@ -173,7 +184,7 @@ async function runVersionProbe(
         windowsVerbatimArguments: spec.windowsVerbatimArguments,
       });
     } catch {
-      resolve(undefined);
+      resolve({ ok: false, code: null, output: '' });
       return;
     }
 
@@ -185,7 +196,7 @@ async function runVersionProbe(
       } catch {
         // ignore
       }
-      resolve(undefined);
+      resolve({ ok: false, code: null, output: out });
     }, timeoutMs);
     timer.unref?.();
 
@@ -200,9 +211,9 @@ async function runVersionProbe(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(undefined);
+      resolve({ ok: false, code: null, output: out });
     });
-    child.on('close', () => {
+    child.on('close', (code) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -210,9 +221,28 @@ async function runVersionProbe(
         .trim()
         .split(/\r?\n/)
         .find((l) => l.trim().length > 0);
-      resolve(firstLine?.trim());
+      resolve({
+        ok: code === 0,
+        code,
+        line: firstLine?.trim(),
+        output: out,
+      });
     });
   });
+}
+
+async function runVersionProbe(
+  bin: string,
+  args: string[],
+  timeoutMs = 8000,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<string | undefined> {
+  const res = await runVersionProbeDetailed(bin, args, timeoutMs, platform, env);
+  if (isMacOsJavaRuntimeStubOutput(res.output)) {
+    return undefined;
+  }
+  return res.line;
 }
 
 function compareSemverLike(a: string, b: string): number {
@@ -269,14 +299,118 @@ export class ToolManager {
     if (!binPath) {
       return { name, available: false, source: 'missing' };
     }
-    const version = await runVersionProbe(binPath, versionArgs, 8000, this.platform, this.env);
+    const probe = await runVersionProbeDetailed(binPath, versionArgs, 8000, this.platform, this.env);
+    if (isMacOsJavaRuntimeStubOutput(probe.output)) {
+      return { name, available: false, source: 'missing' };
+    }
     return {
       name,
       available: true,
       path: binPath,
-      version,
+      version: probe.line,
       source: 'system',
     };
+  }
+
+  private async collectDarwinJdkBinDirs(): Promise<string[]> {
+    const binDirs: string[] = [];
+
+    for (const optRoot of ['/opt/homebrew/opt', '/usr/local/opt']) {
+      if (!fsSync.existsSync(optRoot)) continue;
+      try {
+        const entries = (await fs.readdir(optRoot, { withFileTypes: true }))
+          .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && /^openjdk(?:@[0-9]+)?$/i.test(e.name))
+          .map((e) => e.name)
+          .sort(compareSemverLike);
+        for (const name of entries) {
+          binDirs.push(path.join(optRoot, name, 'libexec', 'openjdk.jdk', 'Contents', 'Home', 'bin'));
+          binDirs.push(path.join(optRoot, name, 'bin'));
+        }
+      } catch {
+        // ignore unreadable dir
+      }
+    }
+
+    for (const jvmRoot of [
+      '/Library/Java/JavaVirtualMachines',
+      path.join(this.homeDir, 'Library', 'Java', 'JavaVirtualMachines'),
+    ]) {
+      if (!fsSync.existsSync(jvmRoot)) continue;
+      try {
+        const entries = (await fs.readdir(jvmRoot, { withFileTypes: true }))
+          .filter((e) => e.isDirectory())
+          .map((e) => e.name)
+          .sort(compareSemverLike);
+        for (const name of entries) {
+          binDirs.push(path.join(jvmRoot, name, 'Contents', 'Home', 'bin'));
+        }
+      } catch {
+        // ignore unreadable dir
+      }
+    }
+
+    return binDirs;
+  }
+
+  async detectJavaTool(
+    name: 'java' | 'javac' | 'keytool',
+    versionArgs: string[]
+  ): Promise<ToolStatus> {
+    const binName = this.platform === 'win32' ? `${name}.exe` : name;
+    const candidates: Array<{ path: string; source: 'env' | 'system' }> = [];
+    const seen = new Set<string>();
+    const addCandidate = (p: string, source: 'env' | 'system') => {
+      if (seen.has(p)) return;
+      seen.add(p);
+      candidates.push({ path: p, source });
+    };
+
+    if (this.env.JAVA_HOME) {
+      addCandidate(path.join(this.env.JAVA_HOME, 'bin', binName), 'env');
+    }
+
+    const fromPath = await whichBinary(name, this.platform, this.env);
+    if (fromPath) {
+      addCandidate(fromPath, 'system');
+    }
+
+    if (this.platform === 'darwin') {
+      const darwinDirs = await this.collectDarwinJdkBinDirs();
+      for (const dir of darwinDirs) {
+        addCandidate(path.join(dir, binName), 'system');
+      }
+    }
+
+    const requireZeroExit = name !== 'keytool';
+
+    for (const candidate of candidates) {
+      if (!fsSync.existsSync(candidate.path)) continue;
+      const probe = await runVersionProbeDetailed(
+        candidate.path,
+        versionArgs,
+        8000,
+        this.platform,
+        this.env
+      );
+      if (isMacOsJavaRuntimeStubOutput(probe.output)) {
+        continue;
+      }
+      if (requireZeroExit && !probe.ok) {
+        continue;
+      }
+      if (!probe.ok && !probe.line) {
+        continue;
+      }
+      return {
+        name,
+        available: true,
+        path: candidate.path,
+        version: probe.line,
+        source: candidate.source,
+      };
+    }
+
+    return { name, available: false, source: 'missing' };
   }
 
   async detectJadx(): Promise<ToolStatus> {
@@ -310,9 +444,9 @@ export class ToolManager {
   async detectApktool(): Promise<ToolStatus> {
     const managedJar = this.getManagedApktoolJarPath();
     if (fsSync.existsSync(managedJar)) {
-      const javaPath = await whichBinary('java', this.platform, this.env);
-      const version = javaPath
-        ? await runVersionProbe(javaPath, ['-jar', managedJar, '--version'], 8000, this.platform, this.env)
+      const java = await this.detectJavaTool('java', ['-version']);
+      const version = java.available && java.path
+        ? await runVersionProbe(java.path, ['-jar', managedJar, '--version'], 8000, this.platform, this.env)
         : this.apktoolVersion;
       return {
         name: 'apktool',
@@ -453,7 +587,7 @@ export class ToolManager {
       const localAppData = this.env.LOCALAPPDATA || path.join(this.homeDir, 'AppData', 'Local');
       scanParents.push('C:\\', 'C:\\Program Files', 'C:\\Tools', path.join(localAppData, 'AutoReverse'));
     } else if (this.platform === 'darwin') {
-      scanParents.push('/Applications', '/opt');
+      scanParents.push('/Applications', path.join(this.homeDir, 'Applications'), '/opt');
     } else {
       scanParents.push('/opt');
     }
@@ -477,6 +611,24 @@ export class ToolManager {
               .sort(compareSemverLike);
             for (const ver of versions) {
               candidates.push({ dir: path.join(cellarRoot, ver, 'libexec'), source: 'system' });
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+      for (const caskRoot of ['/opt/homebrew/Caskroom/ghidra', '/usr/local/Caskroom/ghidra']) {
+        if (fsSync.existsSync(caskRoot)) {
+          try {
+            const versions = (await fs.readdir(caskRoot, { withFileTypes: true }))
+              .filter((e) => e.isDirectory())
+              .map((e) => e.name)
+              .sort(compareSemverLike);
+            for (const ver of versions) {
+              const found = await this.collectGhidraDirsInParent(path.join(caskRoot, ver));
+              for (const dir of found) {
+                candidates.push({ dir, source: 'system' });
+              }
             }
           } catch {
             // ignore
@@ -593,9 +745,9 @@ export class ToolManager {
       ilspycmd,
       ollama,
     ] = await Promise.all([
-      this.detectBinary('java', ['-version']),
-      this.detectBinary('javac', ['-version']),
-      this.detectBinary('keytool', ['-help']),
+      this.detectJavaTool('java', ['-version']),
+      this.detectJavaTool('javac', ['-version']),
+      this.detectJavaTool('keytool', ['-help']),
       this.detectJadx(),
       this.detectApktool(),
       this.detectAndroidSdk(),
@@ -696,9 +848,9 @@ export class ToolManager {
   async ensureApktool(options: { force?: boolean } = {}): Promise<ToolStatus> {
     const jarPath = this.getManagedApktoolJarPath();
     if (!options.force && fsSync.existsSync(jarPath)) {
-      const javaPath = await whichBinary('java', this.platform, this.env);
-      const version = javaPath
-        ? await runVersionProbe(javaPath, ['-jar', jarPath, '--version'], 8000, this.platform, this.env)
+      const java = await this.detectJavaTool('java', ['-version']);
+      const version = java.available && java.path
+        ? await runVersionProbe(java.path, ['-jar', jarPath, '--version'], 8000, this.platform, this.env)
         : this.apktoolVersion;
       return {
         name: 'apktool',
@@ -715,9 +867,9 @@ export class ToolManager {
       throw new Error(`Downloaded Apktool artifact is not a valid JAR/ZIP file (${this.apktoolUrl})`);
     }
 
-    const javaPath = await whichBinary('java', this.platform, this.env);
-    const version = javaPath
-      ? await runVersionProbe(javaPath, ['-jar', jarPath, '--version'], 8000, this.platform, this.env)
+    const java = await this.detectJavaTool('java', ['-version']);
+    const version = java.available && java.path
+      ? await runVersionProbe(java.path, ['-jar', jarPath, '--version'], 8000, this.platform, this.env)
       : this.apktoolVersion;
 
     return {

@@ -169,9 +169,15 @@
       "artifactName": "AutoReverse-Setup-${version}-${arch}.${ext}"
     },
     "mac": {
-      "icon": "assets/autoreverse-icon.png",
+      "icon": "assets/autoreverse-icon.icns",
       "category": "public.app-category.developer-tools",
       "artifactName": "AutoReverse-${version}-mac-${arch}.${ext}",
+      "extraFiles": [
+        {
+          "from": "scripts/mac/autoreverse-cli.sh",
+          "to": "Resources/autoreverse-cli.sh"
+        }
+      ],
       "target": [
         {
           "target": "dmg",
