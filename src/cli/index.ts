@@ -245,7 +245,7 @@ export async function runCli(cliArgs: string[], io: CliIo = {}): Promise<number>
             if (kind === 'type' && !['struct', 'class', 'enum', 'trait'].includes(s.kind)) return false;
             if (query) {
               const q = query.toLowerCase();
-              return `${s.hash} ${s.canonicalName} ${s.originalName} ${s.filePath} ${s.signature}`.toLowerCase().includes(q);
+              return `${s.hash} ${s.canonicalName} ${s.originalName} ${s.filePath} ${s.signature} ${s.apiCalls.join(' ')} ${s.stringCues.join(' ')}`.toLowerCase().includes(q);
             }
             return true;
           })

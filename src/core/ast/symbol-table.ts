@@ -91,6 +91,47 @@ const IGNORED_DIRS = new Set([
 const NOTABLE_API_RE =
   /^(?:OpenSCManager[AW]?|OpenService[AW]?|CreateService[AW]?|ChangeServiceConfig2?[AW]?|QueryServiceObjectSecurity|SetServiceObjectSecurity|StartServiceCtrlDispatcher[AW]?|RegisterServiceCtrlHandlerEx?[AW]?|SetServiceStatus|StartService[AW]?|ControlService|DeleteService|WTSEnumerateSessions[AW]?|WTSQueryUserToken(?:_exref)?|WTSFreeMemory|DuplicateTokenEx|GetTokenInformation|EqualSid|ConvertSecurityDescriptorToStringSecurityDescriptor[AW]?|ConvertStringSecurityDescriptorToSecurityDescriptor[AW]?|ConvertStringSidToSid[AW]?|CreateEnvironmentBlock|DestroyEnvironmentBlock|CreateProcess(?:AsUser)?[AW]?|CreateJobObject[AW]?|SetInformationJobObject|AssignProcessToJobObject|WaitFor(?:Single|Multiple)Objects?|CreateEvent[AW]?|SetEvent|ResetEvent|CloseHandle|CreateFile[AW]?|ReadFile|WriteFile|RegOpenKey(?:Ex)?[AW]?|RegQueryValue(?:Ex)?[AW]?|RegSetValue(?:Ex)?[AW]?|VirtualAlloc|VirtualProtect|HeapAlloc|LoadLibrary[AW]?|GetProcAddress|WSAStartup|socket|connect|send|recv|malloc|calloc|realloc|free|memcpy|memmove|strcmp|strncmp|strlen|fopen|fread|fwrite|printf|fprintf|snprintf|dlopen|dlsym|fork|execve|mmap|mprotect|objc_msgSend|NSLog)$/;
 
+const RTTI_VFTABLE_RE = /\b([A-Za-z_][A-Za-z0-9_:]*)::vftable\b/g;
+
+const IGNORED_RTTI_CLASSES = new Set([
+  'std',
+  'exception',
+  'bad_alloc',
+  'bad_array_new_length',
+  'bad_exception',
+  'bad_cast',
+  'bad_typeid',
+  'type_info',
+  '_Facet_base',
+  'locale',
+]);
+
+/**
+ * Extracts recovered MSVC/Ghidra C++ RTTI class names from `ClassName::vftable`
+ * references while filtering out standard C++ CRT/STL exception classes.
+ */
+export function extractMsvcRttiClasses(source: string): Array<{ className: string; line: number }> {
+  const found = new Map<string, number>();
+  const lines = source.split(/\r?\n/);
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    if (!line.includes('::vftable')) continue;
+    RTTI_VFTABLE_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = RTTI_VFTABLE_RE.exec(line)) !== null) {
+      const full = m[1];
+      if (!full || full.startsWith('std::') || full.startsWith('__')) continue;
+      const rootName = full.split('::')[0] ?? full;
+      const leafName = full.split('::').pop() ?? full;
+      if (IGNORED_RTTI_CLASSES.has(rootName) || IGNORED_RTTI_CLASSES.has(leafName)) continue;
+      if (!found.has(full)) {
+        found.set(full, idx + 1);
+      }
+    }
+  }
+  return Array.from(found.entries()).map(([className, line]) => ({ className, line }));
+}
+
 function hashPrefixForKind(kind: SymbolKind): string {
   switch (kind) {
     case 'function':
@@ -530,6 +571,14 @@ export async function extractSymbolsFromSource(
           const fnHash = computeSymbolHash(kind, filePath, enclosingTypeHash, fname, startLine);
 
           const signals = collectFunctionBodySignals(node, fnHash, lang, filePath, addSymbol);
+          if (lang === 'c' || lang === 'cpp') {
+            for (const rtti of extractMsvcRttiClasses(node.text)) {
+              const tag = `rtti:${rtti.className}`;
+              if (!signals.apiCalls.includes(tag)) {
+                signals.apiCalls.push(tag);
+              }
+            }
+          }
           rawCallsByFn.set(fnHash, signals.rawCalls);
           rawIdentRefsByFn.set(fnHash, signals.rawIdentRefs);
 
@@ -690,6 +739,31 @@ export async function extractSymbolsFromSource(
     };
 
     visit(root);
+
+    // 5. Recover MSVC/Ghidra RTTI C++ classes from `ClassName::vftable` references
+    if (lang === 'c' || lang === 'cpp') {
+      for (const rtti of extractMsvcRttiClasses(source)) {
+        const thash = computeSymbolHash('class', filePath, undefined, rtti.className, rtti.line);
+        addSymbol({
+          hash: thash,
+          kind: 'class',
+          language: lang,
+          originalName: rtti.className,
+          canonicalName: rtti.className,
+          aliases: ['vftable', 'msvc-rtti'],
+          filePath,
+          startLine: rtti.line,
+          endLine: rtti.line,
+          signature: `class ${rtti.className} /* MSVC RTTI vftable */`,
+          callees: [],
+          callers: [],
+          varRefs: [],
+          stringCues: [],
+          apiCalls: [`rtti:${rtti.className}`],
+        });
+      }
+    }
+
     return { symbols, rawCallsByFn, rawIdentRefsByFn };
   });
 }
@@ -815,6 +889,10 @@ export function formatCompactSymbolTable(
     }
     if (s.stringCues.length > 0) {
       extras.push(`str=[${s.stringCues.slice(0, 2).map((c) => `"${c}"`).join(',')}]`);
+    }
+    const rttiApis = s.apiCalls.filter((a) => a.startsWith('rtti:'));
+    if (rttiApis.length > 0) {
+      extras.push(`rtti=[${rttiApis.slice(0, 4).map((a) => a.slice(5)).join(',')}]`);
     }
     lines.push(`${s.hash} | ${s.kind} | ${s.canonicalName}${renameTag} | ${loc} | ${extras.join(' ')}`);
   }

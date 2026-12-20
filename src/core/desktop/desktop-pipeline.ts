@@ -625,7 +625,10 @@ export async function runDesktopReversePipeline(
     });
     if (splitRes.split) {
       modularSplitCount += splitRes.chunkCount;
-      target.sourcePaths = splitRes.sourceRelPaths;
+      target.sourcePaths =
+        splitRes.userSourceRelPaths.length > 0
+          ? splitRes.userSourceRelPaths
+          : splitRes.sourceRelPaths;
       const item = nativeResults[target.nativeItemIndex];
       if (item) {
         item.decompiledCFiles = splitRes.sourceRelPaths.map((p) => path.join(resolvedOut, p));
@@ -635,7 +638,7 @@ export async function runDesktopReversePipeline(
           : undefined;
       }
       log(
-        `Split large C output ${target.name} (${splitRes.totalFunctions} funcs) into ${splitRes.chunkCount} modular files + ${splitRes.headerRelPath}`
+        `Split large C output ${target.name} (${splitRes.totalFunctions} funcs, ${splitRes.crtFunctionsCount} CRT quarantined) into ${splitRes.chunkCount} modular files + ${splitRes.headerRelPath}`
       );
     }
   }

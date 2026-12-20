@@ -32,6 +32,7 @@ const GHIDRA_TYPE_MAP: Record<string, string> = {
   ushort: 'uint16_t',
   uint: 'uint32_t',
   byte: 'uint8_t',
+  sbyte: 'int8_t',
 };
 
 const API_HEURISTICS: Array<{ pattern: RegExp; prefix: string; reason: string }> = [
@@ -407,11 +408,33 @@ typedef uint16_t undefined2;
 typedef uint32_t undefined4;
 typedef uint64_t undefined8;
 typedef uint8_t  byte;
+typedef int8_t   sbyte;
 typedef uint16_t ushort;
 typedef uint32_t uint;
 typedef unsigned long ulong;
 typedef int64_t  longlong;
 typedef uint64_t ulonglong;
+typedef void (*code)(void);
+
+/* Portable Win32 scalar/handle fallbacks when <windows.h> is not included */
+#ifndef _WINDEF_
+typedef void *LPVOID;
+typedef const void *LPCVOID;
+typedef void *HANDLE;
+typedef void *SC_HANDLE;
+typedef void *HMODULE;
+typedef void *HWND;
+typedef void *LPCRITICAL_SECTION;
+typedef int BOOL;
+typedef uint32_t DWORD;
+typedef uint16_t WORD;
+typedef const char *LPCSTR;
+typedef char *LPSTR;
+typedef const uint16_t *LPCWSTR;
+typedef uint16_t *LPWSTR;
+typedef size_t SIZE_T;
+typedef uintptr_t ULONG_PTR;
+#endif
 
 /* Ghidra calling convention annotations */
 #ifndef processEntry
@@ -428,6 +451,7 @@ typedef uint64_t ulonglong;
 #endif
 
 #define CONCAT44(hi, lo) ((((uint64_t)(uint32_t)(hi)) << 32) | ((uint64_t)(uint32_t)(lo)))
+#define CONCAT31(hi, lo) ((((uint32_t)(hi)) << 8) | ((uint32_t)(uint8_t)(lo)))
 #define CONCAT22(hi, lo) ((((uint32_t)(uint16_t)(hi)) << 16) | ((uint32_t)(uint16_t)(lo)))
 #define SUB84(val, off)  ((uint32_t)(((uint64_t)(val)) >> ((off) * 8)))
 #define SUB42(val, off)  ((uint16_t)(((uint32_t)(val)) >> ((off) * 8)))
