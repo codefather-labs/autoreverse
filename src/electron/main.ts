@@ -12,6 +12,15 @@ import {
   type AiDeobfConfig,
   type AiDeobfPreview,
 } from '../core/ai/deobfuscator';
+import {
+  applyCallStackDeobfuscation,
+  planSingleFunctionCallStackDeobf,
+} from '../core/ast/callstack-deobf';
+import {
+  buildWorkspaceSymbolTable,
+  getCallStackSlice,
+  loadWorkspaceSymbolTable,
+} from '../core/ast/symbol-table';
 import { inspectApk } from '../core/apk/inspector';
 import {
   evaluateProjectFidelity,
@@ -48,6 +57,7 @@ function registerIpcHandlers(): void {
     await startupRecovery;
     const smokeWorkspace = process.env.AUTOREVERSE_SMOKE_WORKSPACE;
     const smokeTab = process.env.AUTOREVERSE_SMOKE_TAB;
+    const smokeSubView = process.env.AUTOREVERSE_SMOKE_SUBVIEW;
     const defaultBenchWorkspace = path.join(repoRoot, '.autoreverse-tmp', 'benchmark-reversed', '01-hello-calc');
     const projects = await projectManager.listProjects();
     const firstReadyProject = projects.find((p) => p.status === 'ready' && fsSync.existsSync(p.outputDir));
@@ -60,6 +70,7 @@ function registerIpcHandlers(): void {
       repoRoot,
       initialWorkspace,
       initialTab: smokeTab || 'projects',
+      initialSubView: smokeSubView || undefined,
     };
   });
 
@@ -300,6 +311,27 @@ function registerIpcHandlers(): void {
     return loadWorkspaceMetadata(rootDir);
   });
 
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_SYMBOLS,
+    async (_event, rootDir: string, options?: { rebuild?: boolean }) => {
+      if (!options?.rebuild) {
+        const existing = await loadWorkspaceSymbolTable(rootDir);
+        if (existing) return existing;
+      }
+      return buildWorkspaceSymbolTable(rootDir, { persist: true });
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_SYMBOL_STACK,
+    async (_event, rootDir: string, fnHash: string, depth?: number) => {
+      const table =
+        (await loadWorkspaceSymbolTable(rootDir)) ??
+        (await buildWorkspaceSymbolTable(rootDir, { persist: true }));
+      return getCallStackSlice(table, fnHash, depth ?? 2);
+    }
+  );
+
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_OPEN_FOLDER, async (_event, folderPath: string) => {
     if (!folderPath) return false;
     const resolved = path.resolve(folderPath);
@@ -329,6 +361,26 @@ function registerIpcHandlers(): void {
         config: params.config,
         onLog: (line) => event.sender.send(IPC_CHANNELS.PIPELINE_LOG, line),
       });
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.AI_DEOBF_CALLSTACK,
+    async (
+      event,
+      params: { projectDir: string; fnHash: string; config: AiDeobfConfig; depth?: number; apply?: boolean }
+    ) => {
+      const res = await planSingleFunctionCallStackDeobf({
+        projectDir: params.projectDir,
+        fnHash: params.fnHash,
+        config: params.config,
+        depth: params.depth ?? 3,
+        onLog: (line) => event.sender.send(IPC_CHANNELS.PIPELINE_LOG, line),
+      });
+      if (params.apply && res.diffs.length > 0) {
+        await applyCallStackDeobfuscation(params.projectDir, res);
+      }
+      return res;
     }
   );
 

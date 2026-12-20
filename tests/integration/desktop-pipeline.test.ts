@@ -186,21 +186,26 @@ describe('Desktop Reverse Pipeline Integration (Task 15)', () => {
         expect(percents[i]).toBeGreaterThanOrEqual(percents[i - 1]);
       }
 
-      // Ordered callbacks verified
+      // Ordered callbacks verified (including automatic AST Symbol Table & modular index)
       expect(receivedLabels).toEqual([
         'desktop:inspect',
         'desktop:unpack',
         'desktop:decompile',
         'desktop:deobf',
+        'ast:symbol_table_built',
+        'desktop:modular_ast_indexed',
         'desktop:reconstruct',
       ]);
       expect(pausedStages).toEqual(['inspect', 'unpack', 'decompile', 'deobf']);
 
-      // SQLite FTS5 index searchable
+      // SQLite FTS5 index & AST Symbol Table searchable
       const wsDb = new WorkspaceIndexDb(outDir);
       expect(wsDb.exists()).toBe(true);
       const hits = wsDb.searchText('fn_calc_result');
       expect(hits.some((h) => h.relativePath === 'src/native/calc_cli.c')).toBe(true);
+      expect(report.symbolTableStats?.functions).toBeGreaterThanOrEqual(1);
+      const symHits = wsDb.querySymbols({ query: 'fn_calc_result', kind: 'function' });
+      expect(symHits).toHaveLength(1);
     } finally {
       server.close();
     }

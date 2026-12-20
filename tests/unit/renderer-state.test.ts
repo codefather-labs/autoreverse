@@ -73,12 +73,17 @@ describe('Workspace explorer & renderer data unit tests', () => {
       'app/src/main/java/com/demo/Calc.java',
     ]);
 
-    // Verify loadWorkspaceMetadata exposes desktopReport when present
+    // Verify loadWorkspaceMetadata exposes desktopReport and symbolTableSummary when present
     await fs.writeFile(
       path.join(dir, '.autoreverse/desktop-report.json'),
       JSON.stringify({ platform: 'windows', format: 'pe-exe', displayName: 'demo.exe' })
     );
+    await fs.writeFile(
+      path.join(dir, '.autoreverse/symbol-table.json'),
+      JSON.stringify({ languages: ['c'], filesParsed: 3, stats: { totalSymbols: 42, functions: 10, variables: 30, types: 2, imports: 0, callEdges: 14 } })
+    );
     const meta = await loadWorkspaceMetadata(dir);
     expect((meta.desktopReport as { platform: string })?.platform).toBe('windows');
+    expect((meta.symbolTableSummary as { stats: { totalSymbols: number } })?.stats.totalSymbols).toBe(42);
   });
 });

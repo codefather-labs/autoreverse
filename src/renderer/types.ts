@@ -1,5 +1,7 @@
 import type { AiDeobfApplyResult, AiDeobfConfig, AiDeobfPreview, ObfuscatedFileCandidate } from '../core/ai/deobfuscator.js';
 import type { ApkInspectionReport } from '../core/apk/inspector.js';
+import type { CallStackDeobfResult } from '../core/ast/callstack-deobf.js';
+import type { CallStackSlice, SymbolHashTable } from '../core/ast/symbol-table.js';
 import type { CorpusBenchmarkReport, ProjectFidelityReport } from '../core/benchmark/fidelity.js';
 import type { DesktopPipelineReport } from '../core/desktop/desktop-pipeline.js';
 import type { DesktopInspectionReport } from '../core/desktop/inspector.js';
@@ -20,6 +22,7 @@ export interface BootState {
   repoRoot: string;
   initialWorkspace?: string;
   initialTab: 'projects' | 'workspace' | 'inspector' | 'benchmark' | 'ai';
+  initialSubView?: 'code' | 'inspector' | 'symbols' | 'ai';
 }
 
 export interface WorkspaceMetadataBundle {
@@ -32,6 +35,11 @@ export interface WorkspaceMetadataBundle {
   };
   nativeReport?: NativePipelineResult;
   desktopReport?: DesktopPipelineReport;
+  symbolTableSummary?: {
+    languages: string[];
+    filesParsed: number;
+    stats: SymbolHashTable['stats'];
+  };
 }
 
 export interface AutoReverseBridge {
@@ -95,9 +103,22 @@ export interface AutoReverseBridge {
   ) => Promise<{ relativePath: string; content: string; language: string; sizeBytes: number }>;
   searchWorkspace: (rootDir: string, query: string) => Promise<SearchMatch[]>;
   getWorkspaceMetadata: (rootDir: string) => Promise<WorkspaceMetadataBundle>;
+  getWorkspaceSymbols: (rootDir: string, options?: { rebuild?: boolean }) => Promise<SymbolHashTable>;
+  getWorkspaceSymbolStack: (
+    rootDir: string,
+    fnHash: string,
+    depth?: number
+  ) => Promise<CallStackSlice | null>;
   openFolderExternal: (folderPath: string) => Promise<boolean>;
   aiScan: (projectDir: string) => Promise<ObfuscatedFileCandidate[]>;
   aiPreview: (params: { projectDir: string; config: AiDeobfConfig }) => Promise<AiDeobfPreview>;
+  aiDeobfCallStack: (params: {
+    projectDir: string;
+    fnHash: string;
+    config: AiDeobfConfig;
+    depth?: number;
+    apply?: boolean;
+  }) => Promise<CallStackDeobfResult>;
   aiApply: (projectDir: string, preview: AiDeobfPreview) => Promise<AiDeobfApplyResult>;
   aiRollback: (projectDir: string) => Promise<{ restoredFiles: string[]; removedFiles: string[] }>;
   loadCachedBenchmark: () => Promise<CorpusBenchmarkReport | null>;

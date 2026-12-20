@@ -21,6 +21,9 @@ describe('IPC contract & default UI config unit tests', () => {
     expect(IPC_CHANNELS.DIALOG_PICK_TARGETS).toBe('autoreverse:dialog:pick-targets');
     expect(IPC_CHANNELS.DIALOG_PICK_APP_FOLDER).toBe('autoreverse:dialog:pick-app-folder');
     expect(IPC_CHANNELS.DESKTOP_INSPECT).toBe('autoreverse:desktop:inspect');
+    expect(IPC_CHANNELS.WORKSPACE_SYMBOLS).toBe('autoreverse:workspace:symbols');
+    expect(IPC_CHANNELS.WORKSPACE_SYMBOL_STACK).toBe('autoreverse:workspace:symbol-stack');
+    expect(IPC_CHANNELS.AI_DEOBF_CALLSTACK).toBe('autoreverse:ai:deobf-callstack');
   });
 
   it('keeps preload.ts strictly sandbox-safe (zero relative runtime imports) and synced with IPC_CHANNELS', () => {

@@ -4,6 +4,7 @@ import {
   Code2,
   FolderOpen,
   Gauge,
+  Hash,
   Layers,
   Search,
   Shield,
@@ -27,11 +28,12 @@ import { BenchmarkStudio } from './components/BenchmarkStudio';
 import { FileTree } from './components/FileTree';
 import { InspectorPanel } from './components/InspectorPanel';
 import { ProjectsManager } from './components/ProjectsManager';
+import { SymbolTablePanel } from './components/SymbolTablePanel';
 import { ToolsModal } from './components/ToolsModal';
 import type { WorkspaceMetadataBundle } from './types';
 
 type TopView = 'projects' | 'workspace' | 'benchmark';
-type ExplorerSubView = 'code' | 'inspector' | 'ai';
+type ExplorerSubView = 'code' | 'inspector' | 'symbols' | 'ai';
 
 interface OpenTab {
   relativePath: string;
@@ -107,16 +109,16 @@ export const App: React.FC = () => {
     setOpenTabs([]);
     setActiveTabPath('');
 
-    // Auto-open AndroidManifest.xml if present (lightweight, always exists)
+    // Auto-open AndroidManifest.xml (Android) or README-AUTOREVERSE.md (Desktop) if present
+    const defaultEntryFile = meta.desktopReport
+      ? 'README-AUTOREVERSE.md'
+      : 'app/src/main/AndroidManifest.xml';
     try {
-      const manifest = await window.autoReverse.readWorkspaceFile(
-        dir,
-        'app/src/main/AndroidManifest.xml'
-      );
-      setOpenTabs([manifest]);
-      setActiveTabPath(manifest.relativePath);
+      const entryDoc = await window.autoReverse.readWorkspaceFile(dir, defaultEntryFile);
+      setOpenTabs([entryDoc]);
+      setActiveTabPath(entryDoc.relativePath);
     } catch {
-      // Ignore if manifest missing
+      // Ignore if default entry file missing
     }
   }, []);
 
@@ -158,6 +160,14 @@ export const App: React.FC = () => {
         setActiveView(boot.initialTab);
       } else {
         setActiveView('projects');
+      }
+      if (
+        boot.initialSubView === 'code' ||
+        boot.initialSubView === 'inspector' ||
+        boot.initialSubView === 'symbols' ||
+        boot.initialSubView === 'ai'
+      ) {
+        setExplorerSubView(boot.initialSubView);
       }
       if (boot.initialWorkspace) {
         await loadWorkspace(boot.initialWorkspace);
@@ -455,6 +465,13 @@ export const App: React.FC = () => {
                     <Activity size={12} /> Inspector
                   </button>
                   <button
+                    className={`btn ${explorerSubView === 'symbols' ? 'btn-primary' : ''}`}
+                    style={{ padding: '3px 8px', fontSize: 11 }}
+                    onClick={() => setExplorerSubView('symbols')}
+                  >
+                    <Hash size={12} /> Symbol Table
+                  </button>
+                  <button
                     className={`btn ${explorerSubView === 'ai' ? 'btn-primary' : ''}`}
                     style={{ padding: '3px 8px', fontSize: 11 }}
                     onClick={() => setExplorerSubView('ai')}
@@ -532,6 +549,21 @@ export const App: React.FC = () => {
                     metadata={metadata}
                     onOpenFile={async (rel) => {
                       await openFile(rel);
+                    }}
+                  />
+                )}
+
+                {explorerSubView === 'symbols' && (
+                  <SymbolTablePanel
+                    workspaceDir={workspaceDir}
+                    tools={tools}
+                    config={config}
+                    aiApiKey={aiApiKey}
+                    onOpenFileAtLine={async (rel) => {
+                      await openFile(rel);
+                    }}
+                    onWorkspaceChanged={async () => {
+                      if (workspaceDir) await loadWorkspace(workspaceDir);
                     }}
                   />
                 )}

@@ -1,6 +1,7 @@
 // AutoReverse Ghidra 12.x Headless Universal Decompiler Script
 // Supports Android .so (JNI), Linux ELF, Windows PE32/PE32+, and macOS Mach-O binaries.
-// Exports decompiled C functions (JNI + exported + internal user helpers) and JSON metadata.
+// Prioritizes JNI/Exports/Entry/Named symbols, enforces configurable maxFunctions & wall-clock
+// timeBudgetSec so massive 35 MB+ binaries ALWAYS flush complete C & JSON cleanly.
 //@category AutoReverse
 
 import ghidra.app.decompiler.DecompInterface;
@@ -16,11 +17,16 @@ import java.io.FileWriter;
 import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
 public class ExportDecompiledC extends GhidraScript {
+
+    private static final int DEFAULT_MAX_FUNCTIONS = 2000;
+    private static final int DEFAULT_TIME_BUDGET_SEC = 180;
 
     private static final Set<String> IGNORED_RUNTIME_FUNCTIONS = new HashSet<>(Arrays.asList(
         // Linux / ELF / glibc CRT stubs
@@ -65,6 +71,16 @@ public class ExportDecompiledC extends GhidraScript {
         "_objc_msgSend"
     ));
 
+    private static final Set<String> ENTRY_NAMES = new HashSet<>(Arrays.asList(
+        "main",
+        "wmain",
+        "WinMain",
+        "wWinMain",
+        "DllMain",
+        "entry",
+        "_main"
+    ));
+
     private static String escapeJson(String input) {
         if (input == null) return "";
         return input
@@ -95,53 +111,113 @@ public class ExportDecompiledC extends GhidraScript {
         return false;
     }
 
+    private static int priorityRank(Function fn, boolean isJni, boolean isExported) {
+        String name = fn.getName();
+        if (isJni) return 0;
+        if (isExported || ENTRY_NAMES.contains(name)) return 1;
+        if (!name.startsWith("FUN_") && !name.startsWith("sub_") && !name.startsWith("thunk_")) return 2;
+        return 3;
+    }
+
+    private static int parseIntArg(String[] args, int index, int fallback) {
+        if (args.length <= index || args[index] == null || args[index].trim().isEmpty()) {
+            return fallback;
+        }
+        try {
+            int val = Integer.parseInt(args[index].trim());
+            return val > 0 ? val : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
     @Override
     protected void run() throws Exception {
         String[] args = getScriptArgs();
         if (args.length < 2) {
             throw new IllegalArgumentException(
-                "Usage: ExportDecompiledC.java <outputCPath> <outputMetaJsonPath>"
+                "Usage: ExportDecompiledC.java <outputCPath> <outputMetaJsonPath> [maxFunctions] [timeBudgetSec]"
             );
         }
 
         String outputCPath = args[0];
         String outputJsonPath = args[1];
-
-        DecompInterface decomp = new DecompInterface();
-        DecompileOptions opts = new DecompileOptions();
-        decomp.setOptions(opts);
-        decomp.openProgram(currentProgram);
+        int maxFunctions = parseIntArg(args, 2, DEFAULT_MAX_FUNCTIONS);
+        int timeBudgetSec = parseIntArg(args, 3, DEFAULT_TIME_BUDGET_SEC);
 
         SymbolTable symTable = currentProgram.getSymbolTable();
-        List<String> forwardDecls = new ArrayList<>();
-        List<String> cBlocks = new ArrayList<>();
-        List<String> jsonItems = new ArrayList<>();
-
         String execFormat = currentProgram.getExecutableFormat();
         if (execFormat == null) {
             execFormat = "unknown";
         }
 
+        // Collect all eligible functions first so we can prioritize exports/entry/named symbols
+        List<Function> eligible = new ArrayList<>();
         FunctionIterator iter = currentProgram.getFunctionManager().getFunctions(true);
         while (iter.hasNext() && !monitor.isCancelled()) {
             Function fn = iter.next();
             if (fn.isThunk() || fn.isExternal()) {
                 continue;
             }
-            String name = fn.getName();
-            if (isIgnoredRuntimeSymbol(name)) {
+            if (isIgnoredRuntimeSymbol(fn.getName())) {
                 continue;
             }
             MemoryBlock block = currentProgram.getMemory().getBlock(fn.getEntryPoint());
             if (isRuntimeStubBlock(block)) {
                 continue;
             }
+            eligible.add(fn);
+        }
 
+        Collections.sort(eligible, new Comparator<Function>() {
+            @Override
+            public int compare(Function a, Function b) {
+                boolean aJni = a.getName().startsWith("Java_") || a.getName().equals("JNI_OnLoad");
+                boolean bJni = b.getName().startsWith("Java_") || b.getName().equals("JNI_OnLoad");
+                boolean aExp = symTable.isExternalEntryPoint(a.getEntryPoint());
+                boolean bExp = symTable.isExternalEntryPoint(b.getEntryPoint());
+                int pa = priorityRank(a, aJni, aExp);
+                int pb = priorityRank(b, bJni, bExp);
+                if (pa != pb) return Integer.compare(pa, pb);
+                return a.getEntryPoint().compareTo(b.getEntryPoint());
+            }
+        });
+
+        int totalEligible = eligible.size();
+        int perFnTimeoutSec = totalEligible > 1000 ? 12 : 30;
+        long startMs = System.currentTimeMillis();
+        long budgetMs = (long) timeBudgetSec * 1000L;
+        boolean truncated = false;
+
+        DecompInterface decomp = new DecompInterface();
+        DecompileOptions opts = new DecompileOptions();
+        decomp.setOptions(opts);
+        decomp.openProgram(currentProgram);
+
+        List<String> forwardDecls = new ArrayList<>();
+        List<String> cBlocks = new ArrayList<>();
+        List<String> jsonItems = new ArrayList<>();
+
+        for (Function fn : eligible) {
+            if (monitor.isCancelled()) {
+                break;
+            }
+            if (jsonItems.size() >= maxFunctions) {
+                truncated = true;
+                println("AutoReverse: Reached maxFunctions cap (" + maxFunctions + " of " + totalEligible + "); flushing C & JSON.");
+                break;
+            }
+            if (System.currentTimeMillis() - startMs >= budgetMs) {
+                truncated = true;
+                println("AutoReverse: Reached timeBudgetSec (" + timeBudgetSec + "s) after " + jsonItems.size() + " of " + totalEligible + " functions; flushing C & JSON.");
+                break;
+            }
+
+            String name = fn.getName();
             boolean isExported = symTable.isExternalEntryPoint(fn.getEntryPoint());
             boolean isJni = name.startsWith("Java_") || name.equals("JNI_OnLoad") || name.equals("JNI_OnUnload");
 
-            // Decompile exported functions, JNI functions, entry/main, and non-CRT user helpers
-            DecompileResults res = decomp.decompileFunction(fn, 30, monitor);
+            DecompileResults res = decomp.decompileFunction(fn, perFnTimeoutSec, monitor);
             if (res != null && res.decompileCompleted() && res.getDecompiledFunction() != null) {
                 String cCode = res.getDecompiledFunction().getC();
                 String sig = res.getDecompiledFunction().getSignature();
@@ -209,6 +285,8 @@ public class ExportDecompiledC extends GhidraScript {
             out.println("  \"libraryName\": \"" + escapeJson(currentProgram.getName()) + "\",");
             out.println("  \"executableFormat\": \"" + escapeJson(execFormat) + "\",");
             out.println("  \"language\": \"" + escapeJson(currentProgram.getLanguageID().toString()) + "\",");
+            out.println("  \"totalEligibleFunctions\": " + totalEligible + ",");
+            out.println("  \"truncated\": " + truncated + ",");
             out.println("  \"functionCount\": " + jsonItems.size() + ",");
             out.println("  \"functions\": [");
             for (int i = 0; i < jsonItems.size(); i++) {
@@ -218,6 +296,6 @@ public class ExportDecompiledC extends GhidraScript {
             out.println("}");
         }
 
-        println("AutoReverse: Exported " + jsonItems.size() + " functions (" + execFormat + ") to " + outputCPath);
+        println("AutoReverse: Exported " + jsonItems.size() + " of " + totalEligible + " functions (" + execFormat + ", truncated=" + truncated + ") to " + outputCPath);
     }
 }

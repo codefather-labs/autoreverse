@@ -344,6 +344,36 @@ export class WorkspaceIndexDb {
         relative_path UNINDEXED,
         content
       );
+
+      CREATE TABLE IF NOT EXISTS symbols (
+        hash TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        language TEXT NOT NULL,
+        original_name TEXT NOT NULL,
+        canonical_name TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        start_line INTEGER NOT NULL,
+        end_line INTEGER NOT NULL,
+        signature TEXT NOT NULL,
+        parent_hash TEXT,
+        string_cues_json TEXT NOT NULL DEFAULT '[]',
+        api_calls_json TEXT NOT NULL DEFAULT '[]'
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_symbols_kind ON symbols(kind);
+      CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file_path, start_line);
+      CREATE INDEX IF NOT EXISTS idx_symbols_parent ON symbols(parent_hash);
+      CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(canonical_name);
+
+      CREATE TABLE IF NOT EXISTS symbol_edges (
+        from_hash TEXT NOT NULL,
+        to_ref TEXT NOT NULL,
+        edge_kind TEXT NOT NULL,
+        PRIMARY KEY (from_hash, to_ref, edge_kind)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_symbol_edges_from ON symbol_edges(from_hash, edge_kind);
+      CREATE INDEX IF NOT EXISTS idx_symbol_edges_to ON symbol_edges(to_ref, edge_kind);
     `);
     return db;
   }
@@ -506,6 +536,134 @@ export class WorkspaceIndexDb {
       return matches;
     } catch {
       return [];
+    } finally {
+      db.close();
+    }
+  }
+
+  replaceSymbolIndex(
+    symbols: Array<{
+      hash: string;
+      kind: string;
+      language: string;
+      originalName: string;
+      canonicalName: string;
+      filePath: string;
+      startLine: number;
+      endLine: number;
+      signature: string;
+      parentHash?: string;
+      stringCues: string[];
+      apiCalls: string[];
+    }>,
+    edges: Array<{ fromHash: string; toRef: string; edgeKind: 'calls' | 'uses_var' }>
+  ): void {
+    const db = this.open();
+    try {
+      db.exec('BEGIN; DELETE FROM symbol_edges; DELETE FROM symbols;');
+      const insertSym = db.prepare(
+        `INSERT OR REPLACE INTO symbols (
+          hash, kind, language, original_name, canonical_name, file_path,
+          start_line, end_line, signature, parent_hash, string_cues_json, api_calls_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const s of symbols) {
+        insertSym.run(
+          s.hash,
+          s.kind,
+          s.language,
+          s.originalName,
+          s.canonicalName,
+          s.filePath,
+          s.startLine,
+          s.endLine,
+          s.signature,
+          s.parentHash ?? null,
+          JSON.stringify(s.stringCues),
+          JSON.stringify(s.apiCalls)
+        );
+      }
+      const insertEdge = db.prepare(
+        `INSERT OR IGNORE INTO symbol_edges (from_hash, to_ref, edge_kind) VALUES (?, ?, ?)`
+      );
+      for (const e of edges) {
+        insertEdge.run(e.fromHash, e.toRef, e.edgeKind);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure
+      }
+      throw err;
+    } finally {
+      db.close();
+    }
+  }
+
+  querySymbols(options: { query?: string; kind?: string; language?: string; limit?: number } = {}): Array<{
+    hash: string;
+    kind: string;
+    language: string;
+    originalName: string;
+    canonicalName: string;
+    filePath: string;
+    startLine: number;
+    endLine: number;
+    signature: string;
+    parentHash?: string;
+    stringCues: string[];
+    apiCalls: string[];
+  }> {
+    if (!this.exists()) return [];
+    const db = this.open();
+    try {
+      const clauses: string[] = [];
+      const params: Array<string | number> = [];
+      if (options.kind) {
+        clauses.push('kind = ?');
+        params.push(options.kind);
+      }
+      if (options.language) {
+        clauses.push('language = ?');
+        params.push(options.language);
+      }
+      if (options.query && options.query.trim()) {
+        const like = `%${options.query.trim()}%`;
+        clauses.push('(hash LIKE ? OR canonical_name LIKE ? OR original_name LIKE ? OR file_path LIKE ? OR signature LIKE ?)');
+        params.push(like, like, like, like, like);
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const limit = Math.max(1, Math.min(2000, options.limit ?? 200));
+      params.push(limit);
+
+      const rows = db
+        .prepare(
+          `SELECT hash, kind, language, original_name, canonical_name, file_path,
+                  start_line, end_line, signature, parent_hash, string_cues_json, api_calls_json
+           FROM symbols
+           ${where}
+           ORDER BY CASE kind WHEN 'function' THEN 0 WHEN 'method' THEN 1 WHEN 'struct' THEN 2 WHEN 'class' THEN 2 ELSE 3 END,
+                    file_path ASC, start_line ASC
+           LIMIT ?`
+        )
+        .all(...params) as Array<Record<string, unknown>>;
+
+      return rows.map((r) => ({
+        hash: String(r.hash),
+        kind: String(r.kind),
+        language: String(r.language),
+        originalName: String(r.original_name),
+        canonicalName: String(r.canonical_name),
+        filePath: String(r.file_path),
+        startLine: Number(r.start_line),
+        endLine: Number(r.end_line),
+        signature: String(r.signature),
+        parentHash: typeof r.parent_hash === 'string' ? r.parent_hash : undefined,
+        stringCues: JSON.parse(String(r.string_cues_json || '[]')) as string[],
+        apiCalls: JSON.parse(String(r.api_calls_json || '[]')) as string[],
+      }));
     } finally {
       db.close();
     }

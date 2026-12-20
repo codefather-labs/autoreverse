@@ -90,21 +90,36 @@ export function buildGhidraHeadlessArgs(params: {
   scriptDir: string;
   outputCPath: string;
   outputMetaJsonPath: string;
+  analysisTimeoutPerFileSec?: number;
+  maxFunctions?: number;
+  decompileTimeBudgetSec?: number;
 }): string[] {
-  return [
+  const args = [
     params.projectDir,
     params.projectName,
     '-import',
     params.soPath,
     '-overwrite',
+  ];
+  if (params.analysisTimeoutPerFileSec && params.analysisTimeoutPerFileSec > 0) {
+    args.push('-analysisTimeoutPerFile', String(params.analysisTimeoutPerFileSec));
+  }
+  args.push(
     '-scriptPath',
     params.scriptDir,
     '-postScript',
     'ExportDecompiledC.java',
     params.outputCPath,
-    params.outputMetaJsonPath,
-    '-deleteProject',
-  ];
+    params.outputMetaJsonPath
+  );
+  if (params.maxFunctions && params.maxFunctions > 0) {
+    args.push(String(params.maxFunctions));
+    if (params.decompileTimeBudgetSec && params.decompileTimeBudgetSec > 0) {
+      args.push(String(params.decompileTimeBudgetSec));
+    }
+  }
+  args.push('-deleteProject');
+  return args;
 }
 
 export function generateCMakeLists(

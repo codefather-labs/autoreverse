@@ -1,6 +1,6 @@
 {
   "name": "autoreverse",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Deterministic multi-platform reverse-engineering studio for Android APK, Linux, Windows, macOS, and Electron applications",
   "author": "Vladislav Benkovskiy <vladyslav@codefather.dev>",
   "license": "MIT",
@@ -26,7 +26,8 @@
     "build:desktop-corpus": "tsx scripts/build-desktop-corpus.ts",
     "verify:desktop-corpus": "tsx scripts/verify-desktop-corpus.ts",
     "benchmark": "tsx src/cli/index.ts benchmark",
-    "reverse": "tsx src/cli/index.ts reverse"
+    "reverse": "tsx src/cli/index.ts reverse",
+    "symbols": "tsx src/cli/index.ts symbols"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
@@ -36,7 +37,9 @@
     "lucide-react": "^0.511.0",
     "monaco-editor": "^0.52.2",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "^0.22.6"
   },
   "devDependencies": {
     "@types/adm-zip": "^0.5.7",
@@ -69,6 +72,31 @@
         "to": "scripts/ghidra",
         "filter": [
           "ExportDecompiledC.java"
+        ]
+      },
+      {
+        "from": "node_modules/web-tree-sitter",
+        "to": "tree-sitter",
+        "filter": [
+          "tree-sitter.wasm"
+        ]
+      },
+      {
+        "from": "node_modules/tree-sitter-wasms/out",
+        "to": "tree-sitter-wasms",
+        "filter": [
+          "tree-sitter-c.wasm",
+          "tree-sitter-cpp.wasm",
+          "tree-sitter-rust.wasm",
+          "tree-sitter-go.wasm",
+          "tree-sitter-zig.wasm",
+          "tree-sitter-objc.wasm",
+          "tree-sitter-swift.wasm",
+          "tree-sitter-c_sharp.wasm",
+          "tree-sitter-java.wasm",
+          "tree-sitter-kotlin.wasm",
+          "tree-sitter-javascript.wasm",
+          "tree-sitter-typescript.wasm"
         ]
       }
     ],

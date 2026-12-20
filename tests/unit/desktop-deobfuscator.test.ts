@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
@@ -5,6 +8,7 @@ import {
   generateDesktopCMakeLists,
   generateGhidraTypesHeader,
 } from '../../src/core/desktop/c-deobfuscator.js';
+import { splitLargeCFileIfNeeded } from '../../src/core/desktop/c-splitter.js';
 import { deobfuscateJsSource } from '../../src/core/desktop/js-deobfuscator.js';
 
 describe('Deterministic C/C++ & JS Deobfuscators (Task 15)', () => {
@@ -103,5 +107,66 @@ undefined4 FUN_00401080(byte *param_1) {
     const res = deobfuscateJsSource(mutated);
     expect(res.stringArraysResolved).toBe(0);
     expect(res.code).toContain('_0x99[0]');
+  });
+
+  it('rejects garbled UTF-16/hex binary strings, names Win32 Service/Job/WTS APIs, and splits large C files into modular chunks', async () => {
+    const winC = `/* AutoReverse — Decompiled by Ghidra Headless */
+#include "ghidra_types.h"
+
+void FUN_1400053e0(void) {
+  const char *garbage = "襉䣐Ƌ譈ࡑ襈\\xe9c1펞";
+  const char *g2 = "㘰䀃\\x01";
+  (void)garbage; (void)g2;
+}
+
+uint64_t FUN_140003b40(void *arg1) {
+  void *h = CreateJobObjectW(0, 0);
+  AssignProcessToJobObject(h, arg1);
+  return 1;
+}
+
+uint64_t FUN_140005d00(void) {
+  void *s = OpenSCManagerW(0, 0, 0xf003f);
+  return (uint64_t)s;
+}
+`;
+    const deobf = deobfuscateCSource(winC);
+    expect(deobf.code).not.toContain('fn_xe9c1');
+    expect(deobf.code).not.toContain('fn_x01');
+    expect(deobf.code).toContain('win_process_3b40');
+    expect(deobf.code).toContain('win_service_5d00');
+
+    // Test modular C splitter on a synthetic 120-function file
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ar-csplit-'));
+    try {
+      await fs.mkdir(path.join(tmpDir, 'src', 'native'), { recursive: true });
+      const bigCPath = path.join(tmpDir, 'src', 'native', 'big_win.c');
+      const decls: string[] = [];
+      const bodies: string[] = [];
+      for (let i = 0; i < 120; i++) {
+        const tag = i < 3 ? '[EXPORT]' : '[INTERNAL]';
+        decls.push(`int fn_${i}(int x);`);
+        bodies.push(`/* Function: fn_${i} @ ${i.toString(16)} ${tag} */\nint fn_${i}(int x) { return x + ${i}; }\n`);
+      }
+      await fs.writeFile(
+        bigCPath,
+        `/* AutoReverse — Decompiled */\n#include "ghidra_types.h"\n\n/* Forward Declarations */\n${decls.join('\n')}\n\n${bodies.join('\n')}`,
+        'utf8'
+      );
+
+      const split = await splitLargeCFileIfNeeded({
+        outputDir: tmpDir,
+        cFilePath: bigCPath,
+        baseName: 'big_win',
+      });
+      expect(split.split).toBe(true);
+      expect(split.headerRelPath).toBe('include/big_win.h');
+      expect(split.sourceRelPaths).toContain('src/native/big_win/exports.c');
+      expect(split.chunkCount).toBeGreaterThanOrEqual(3);
+      const headerTxt = await fs.readFile(path.join(tmpDir, 'include', 'big_win.h'), 'utf8');
+      expect(headerTxt).toContain('int fn_119(int x);');
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

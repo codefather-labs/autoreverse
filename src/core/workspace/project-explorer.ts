@@ -239,11 +239,13 @@ export async function loadWorkspaceMetadata(rootDir: string): Promise<{
   manifestSummary?: unknown;
   nativeReport?: unknown;
   desktopReport?: unknown;
+  symbolTableSummary?: unknown;
 }> {
   const metaDir = path.join(path.resolve(rootDir), '.autoreverse');
   let manifestSummary: unknown;
   let nativeReport: unknown;
   let desktopReport: unknown;
+  let symbolTableSummary: unknown;
 
   const manifestJson = path.join(metaDir, 'manifest-summary.json');
   if (fsSync.existsSync(manifestJson)) {
@@ -257,6 +259,23 @@ export async function loadWorkspaceMetadata(rootDir: string): Promise<{
   if (fsSync.existsSync(desktopJson)) {
     desktopReport = JSON.parse(await fs.readFile(desktopJson, 'utf8'));
   }
+  const symJson = path.join(metaDir, 'symbol-table.json');
+  if (fsSync.existsSync(symJson)) {
+    try {
+      const parsed = JSON.parse(await fs.readFile(symJson, 'utf8')) as {
+        languages?: string[];
+        filesParsed?: number;
+        stats?: unknown;
+      };
+      symbolTableSummary = {
+        languages: parsed.languages ?? [],
+        filesParsed: parsed.filesParsed ?? 0,
+        stats: parsed.stats,
+      };
+    } catch {
+      // Ignore malformed symbol table
+    }
+  }
 
-  return { manifestSummary, nativeReport, desktopReport };
+  return { manifestSummary, nativeReport, desktopReport, symbolTableSummary };
 }

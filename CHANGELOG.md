@@ -4,6 +4,25 @@ All notable changes to **AutoReverse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-20
+
+### Added
+- **12-Language Tree-sitter WASM AST Parser & Symbol Hash Table (`src/core/ast/`)**:
+  - Portable `web-tree-sitter` + `tree-sitter-wasms` loader (zero native `node-gyp` build dependencies, bundled into Electron `extraResources`) supporting **C, C++, Rust, Go, Zig, Objective-C, Swift, C#, Java, Kotlin, JS, and TS**.
+  - Deterministic Symbol Hash Table (`fn#<6hex>`, `var#<6hex>`, `type#<6hex>`, `imp#<6hex>`) capturing functions, methods, structs/classes/enums/traits, params/locals/globals, imports, bidirectional `callers`/`callees` call edges, clean ASCII string cues, and Win32/POSIX API calls.
+  - Persistent SQLite `symbols` + `symbol_edges` tables in `WorkspaceIndexDb` (`.autoreverse/workspace.db`), `.autoreverse/symbol-table.json`, and `.autoreverse/SYMBOL_MAP.md` achieving **84–98% context reduction** vs raw source dumps.
+- **Call-Stack Decomposition & Bottom-Up Propagating Deobfuscator (`src/core/ast/callstack-deobf.ts`)**:
+  - Tarjan SCC + bottom-up topological ordering (leaf helpers first → callers next, safe for mutual recursion/cycles).
+  - Feeds AI models ONLY compact per-function hash-table context slices + bounded function bodies (never full-file dumps), immediately writes accepted function/param/local/global renames back into the Symbol Hash Table, propagates across callers/callees/globals/headers while isolating local/param scopes per function, and supports 1-click rollback (including symbol-table restore).
+  - Supports both full bottom-up project deobfuscation and targeted single-function call-stack deobfuscation (`planSingleFunctionCallStackDeobf`).
+- **Real-World Windows PE & Large-Binary Hardening**:
+  - Automatic **Modular C Splitting** (`src/core/desktop/c-splitter.ts`): splits large Ghidra C exports (>100 functions / 150 KB) into `include/<bin>.h` + `src/native/<bin>/exports.c` + `part_XXX.c` (~60 funcs / ≤110 KB each), restoring full FTS5 search, Monaco speed, and AI scanning on 1.4+ MB decompiled binaries.
+  - Hardened `c-deobfuscator.ts`: filters garbled binary/UTF-16 `\x`/`\u` strings and adds Win32 Service (`win_service_*`), Process/Job (`win_process_*`), and WTS/Security (`win_security_*`) API heuristics.
+  - Prioritized & bounded `scripts/ghidra/ExportDecompiledC.java` + adaptive `-analysisTimeoutPerFile` in `ghidra-runner.ts` so 35 MB+ PE64 binaries (`multitool.exe`, 76,760 functions) complete cleanly in ~2 minutes with modular C + AST symbol table.
+- **Agent CLI (`npm run symbols`) & Desktop UI Symbol Hash Table Explorer**:
+  - Added `npm run symbols -- <workspace> [--query] [--kind fn|var|type] [--stack <hash>] [--expand <hash>] [--json]` for external AI coding agents.
+  - Added sandbox-safe IPC (`WORKSPACE_SYMBOLS`, `WORKSPACE_SYMBOL_STACK`, `AI_DEOBF_CALLSTACK`) and **Symbol Table** sub-view (`SymbolTablePanel.tsx`) inside Code Explorer with API/signal badges, clickable callers/callees, variable bindings, Monaco jump, and 1-click **AI Call Stack** button.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added

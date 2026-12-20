@@ -36,6 +36,24 @@ const GHIDRA_TYPE_MAP: Record<string, string> = {
 
 const API_HEURISTICS: Array<{ pattern: RegExp; prefix: string; reason: string }> = [
   {
+    pattern:
+      /\b(OpenSCManager[AW]?|OpenService[AW]?|CreateService[AW]?|ChangeServiceConfig2?[AW]?|StartServiceCtrlDispatcher[AW]?|RegisterServiceCtrlHandlerEx?[AW]?|SetServiceStatus|StartService[AW]?|ControlService|DeleteService)\b/,
+    prefix: 'win_service',
+    reason: 'calls Windows Service Control Manager API',
+  },
+  {
+    pattern:
+      /\b(CreateJobObject[AW]?|SetInformationJobObject|AssignProcessToJobObject|CreateProcessAsUser[AW]?|CreateProcess[AW]?)\b/,
+    prefix: 'win_process',
+    reason: 'calls Windows process/job management API',
+  },
+  {
+    pattern:
+      /\b(WTSEnumerateSessions[AW]?|WTSQueryUserToken(?:_exref)?|DuplicateTokenEx|GetTokenInformation|EqualSid|ConvertSecurityDescriptorToStringSecurityDescriptor[AW]?|ConvertStringSecurityDescriptorToSecurityDescriptor[AW]?|QueryServiceObjectSecurity|SetServiceObjectSecurity)\b/,
+    prefix: 'win_security',
+    reason: 'calls Windows WTS/security token/ACL API',
+  },
+  {
     pattern: /\b(socket|connect|send|recv|WSAStartup|InternetOpen|HttpSendRequest|curl_easy_perform)\b/,
     prefix: 'net_io',
     reason: 'calls networking API',
@@ -213,6 +231,20 @@ function extractFunctionBody(source: string, openBraceIdx: number): string {
   return source.slice(openBraceIdx, Math.min(len, openBraceIdx + 2000));
 }
 
+function isCleanAsciiStringLiteral(raw: string): boolean {
+  if (!raw || raw.length < 3 || raw.length > 64) return false;
+  // Reject Ghidra-misinterpreted binary/UTF-16 sequences containing hex/unicode escapes
+  if (/\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|\\[0-7]{3}/.test(raw)) return false;
+  let printable = 0;
+  let asciiLetters = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code >= 32 && code <= 126) printable++;
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) asciiLetters++;
+  }
+  return printable / raw.length >= 0.9 && asciiLetters >= 3;
+}
+
 function inferSemanticNameForFun(
   funName: string,
   body: string,
@@ -220,11 +252,14 @@ function inferSemanticNameForFun(
 ): { newName: string; reason: string } | null {
   const shortHex = funName.replace(/^FUN_/i, '').slice(-4).toLowerCase();
 
-  // 1. Check meaningful string literals inside the function body
-  const strMatches = Array.from(body.matchAll(/"((?:\\.|[^"\\]){3,64})"/g)).map((m) =>
-    m[1].replace(/\\[nrt0"\\]/g, ' ').replace(/%[0-9.*-]*[a-zA-Z]+/g, ' ').trim()
-  );
-  for (const literal of strMatches) {
+  // 1. Check meaningful clean ASCII string literals inside the function body
+  const rawStrMatches = Array.from(body.matchAll(/"((?:\\.|[^"\\]){3,64})"/g)).map((m) => m[1]);
+  for (const rawLit of rawStrMatches) {
+    if (!isCleanAsciiStringLiteral(rawLit)) continue;
+    const literal = rawLit
+      .replace(/\\[nrt0"\\]/g, ' ')
+      .replace(/%[0-9.*-]*[a-zA-Z]+/g, ' ')
+      .trim();
     // Skip pure punctuation / format strings
     if (!literal || /^[%\s\d.,:\-/\\]+$/.test(literal)) continue;
     const cue = sanitizeCue(literal);
@@ -409,7 +444,7 @@ typedef uint64_t ulonglong;
  */
 export function generateDesktopCMakeLists(params: {
   projectName: string;
-  targets: Array<{ name: string; sourcePath: string; isLibrary: boolean }>;
+  targets: Array<{ name: string; sourcePath?: string; sourcePaths?: string[]; isLibrary: boolean }>;
 }): string {
   const safeProject = params.projectName.replace(/[^A-Za-z0-9_]/g, '_') || 'autoreverse_desktop';
   const lines = [
@@ -424,10 +459,26 @@ export function generateDesktopCMakeLists(params: {
 
   for (const target of params.targets) {
     const safeTarget = target.name.replace(/[^A-Za-z0-9_]/g, '_') || 'reconstructed_target';
-    if (target.isLibrary) {
-      lines.push(`add_library(${safeTarget} SHARED ${target.sourcePath})`);
+    const srcList =
+      target.sourcePaths && target.sourcePaths.length > 0
+        ? target.sourcePaths
+        : target.sourcePath
+          ? [target.sourcePath]
+          : [];
+    if (srcList.length <= 1) {
+      const src = srcList[0] ?? '';
+      if (target.isLibrary) {
+        lines.push(`add_library(${safeTarget} SHARED ${src})`);
+      } else {
+        lines.push(`add_executable(${safeTarget} ${src})`);
+      }
     } else {
-      lines.push(`add_executable(${safeTarget} ${target.sourcePath})`);
+      const joined = srcList.join('\n  ');
+      if (target.isLibrary) {
+        lines.push(`add_library(${safeTarget} SHARED\n  ${joined}\n)`);
+      } else {
+        lines.push(`add_executable(${safeTarget}\n  ${joined}\n)`);
+      }
     }
     lines.push('');
   }

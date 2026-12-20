@@ -28,8 +28,9 @@
   - **Windows (`.exe`, `.dll`, `.NET`):** Pure-TS PE32/PE32+ Import/Export/Section/CLR `#14` parser, Ghidra Headless C decompilation, plus optional `ilspycmd` C#/.NET recovery.
   - **macOS (`.app`, `.app.zip`, Mach-O 32/64, Universal Fat, `.dylib`):** Pure-TS Mach-O/Fat/`LC_LOAD_DYLIB`/ObjC-Swift parser, `Info.plist` extractor, Ghidra Headless C decompilation, and embedded `app.asar` extraction.
   - **Electron (`.asar` & embedded `resources/app.asar`):** Pure-TS Chromium Pickle ASAR parser & path-traversal-safe extractor with deterministic JS deobfuscation (hex/unicode decoding, static string-array resolution, concatenation folding, bracket normalization, and beautification).
-- **Built for Massive Targets (150–250+ MB, 30,000+ files):** Dynamic `/proc/meminfo` JVM memory budgets, automatic low-memory `--no-res -j 1` OOM retry, streaming `spawn` subprocess runner, and disk-backed **SQLite WAL + FTS5** indexing.
-- **Strictly Optional Multi-Language AI Deobfuscation Layer (OFF by default):** Local **Ollama** (`qwen2.5-coder:7b` etc., auto-detecting thinking models) or OpenAI-compatible semantic identifier renaming across **Java**, **C/C++**, and **JavaScript/TypeScript**, with strict keyword/collision validation, unified diff preview, and 1-click `.autoreverse-backup/ai-snapshot.json` rollback.
+- **Built for Massive Targets (35+ MB PE64 / 150–250+ MB APK, 75,000+ functions):** Dynamic `/proc/meminfo` JVM memory budgets, adaptive `-analysisTimeoutPerFile` + prioritized/bounded Ghidra export (`ExportDecompiledC.java`), automatic modular C splitting (`include/<bin>.h` + `src/native/<bin>/part_XXX.c`), streaming `spawn` runner, and disk-backed **SQLite WAL + FTS5** indexing.
+- **12-Language Tree-sitter WASM AST Symbol Hash Table (`C, C++, Rust, Go, Zig, Objective-C, Swift, C#, Java, Kotlin, JS, TS`):** Extracts every function, variable, parameter, type, import, call edge (`callers`/`callees`), string cue, and OS API into a deterministic hash table (`fn#<hash>`, `var#<hash>`, `type#<hash>`) stored in SQLite + `.autoreverse/symbol-table.json` + `.autoreverse/SYMBOL_MAP.md` — cutting AI/agent context size by **84–98%** with on-demand `--stack` and `--expand` inspection.
+- **Call-Stack Decomposition & Bottom-Up AI Deobfuscation (Strictly Optional, OFF by default):** Uses Tarjan SCC bottom-up topological ordering (leaf functions → callers) to send ONLY a compact hash-table slice per function, immediately persisting renamed function/parameter/global names back into the Symbol Hash Table and propagating across all connected callers, callees, and `.h` headers with 1-click `.autoreverse-backup/ai-snapshot.json` rollback.
 
 ---
 
@@ -64,7 +65,7 @@ flowchart LR
     AI --> OUT["Clean Project + SQLite FTS5<br/>Code Explorer · ZIP Export · Rebuild"]
 ```
 
-Detailed architecture notes: [docs/architecture.md](docs/architecture.md) and [docs/desktop-architecture.md](docs/desktop-architecture.md).
+Detailed architecture notes: [docs/architecture.md](docs/architecture.md), [docs/desktop-architecture.md](docs/desktop-architecture.md), and [docs/ast-symbol-table-architecture.md](docs/ast-symbol-table-architecture.md).
 
 ---
 
@@ -143,7 +144,12 @@ npm run reverse -- /path/to/program.exe ./reversed-win
 npm run reverse -- /path/to/MyApp.app ./reversed-macos
 npm run reverse -- /path/to/app.asar ./reversed-electron
 
-# Optional local Ollama AI renaming layer (Java, C/C++, JS/TS)
+# Query the compact 12-language AST Symbol Hash Table (for engineers & external AI agents)
+npm run symbols -- ./reversed-win --query OpenSCManagerW --kind fn
+npm run symbols -- ./reversed-win --stack fn#f28780 --depth 2
+npm run symbols -- ./reversed-win --expand fn#f28780
+
+# Optional local Ollama AI call-stack renaming layer (Java, C/C++, JS/TS)
 npm run reverse -- /path/to/target ./reversed-out --ai-ollama qwen2.5-coder:7b
 
 # Build & verify Android 1:1 corpus (AI OFF)

@@ -5,6 +5,7 @@ import {
   type AiDeobfApplyResult,
   type AiDeobfPreview,
 } from '../ai/deobfuscator.js';
+import { buildWorkspaceSymbolTable } from '../ast/symbol-table.js';
 import { inspectApk, type ApkInspectionReport } from '../apk/inspector.js';
 import type { CommandRunner } from '../benchmark/apk-builder.js';
 import { emitPipelineCallback } from '../debug/callback-client.js';
@@ -318,6 +319,18 @@ export class AutoReversePipeline {
         }
       } else {
         emit('ai_deobf', 'skipped', 'Optional AI deobfuscation disabled (default OFF)', 1);
+      }
+
+      // Build persistent AST Symbol Hash Table for the reconstructed Android project (non-fatal)
+      try {
+        await buildWorkspaceSymbolTable(options.outputDir, {
+          maxFiles: 250,
+          persist: true,
+          signal: options.signal,
+          onLog: log,
+        });
+      } catch (astErr) {
+        log(`[AST] Non-fatal Android symbol table warning: ${astErr instanceof Error ? astErr.message : String(astErr)}`);
       }
 
       emit('done', 'completed', 'Reverse pipeline finished', 1);

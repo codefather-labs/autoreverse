@@ -3,6 +3,10 @@ import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  buildWorkspaceSymbolTable,
+  type SymbolHashTable,
+} from '../ast/symbol-table.js';
+import {
   collectFilesRecursive,
   defaultCommandRunner,
   type CommandRunner,
@@ -25,6 +29,7 @@ import {
   generateGhidraTypesHeader,
   type CDeobfuscationRename,
 } from './c-deobfuscator.js';
+import { splitLargeCFileIfNeeded } from './c-splitter.js';
 import {
   unpackDesktopContainer,
   type DiscoveredNativeBinary,
@@ -57,6 +62,8 @@ export interface DesktopPipelineProgressEvent {
 export interface DesktopNativeDecompileItem {
   binary: DiscoveredNativeBinary;
   decompiledCPath?: string;
+  decompiledCFiles?: string[];
+  headerPath?: string;
   decompiledFunctions: DecompiledNativeFunctionMeta[];
   ghidraLanguage?: string;
   ghidraUsed: boolean;
@@ -106,6 +113,7 @@ export interface DesktopPipelineReport {
   cmakePath?: string;
   ghidraTypesHeaderPath?: string;
   workspaceDbPath: string;
+  symbolTableStats?: SymbolHashTable['stats'];
   warnings: string[];
 }
 
@@ -330,7 +338,13 @@ export async function runDesktopReversePipeline(
 
   const nativeResults: DesktopNativeDecompileItem[] = [];
   const dotnetResults: DesktopDotNetDecompileItem[] = [];
-  const cmakeTargets: Array<{ name: string; sourcePath: string; isLibrary: boolean }> = [];
+  const cmakeTargets: Array<{
+    name: string;
+    sourcePath: string;
+    sourcePaths: string[];
+    isLibrary: boolean;
+    nativeItemIndex: number;
+  }> = [];
   const usedBaseNames = new Set<string>();
 
   const selectedBinaries = unpacked.nativeBinaries.slice(0, maxNative);
@@ -411,6 +425,13 @@ export async function runDesktopReversePipeline(
           `Running Ghidra Headless (${i + 1}/${selectedBinaries.length}, heap ${memLimits.ghidraMaxHeapMb}M) on ${binary.fileName}...`
         );
 
+        const binStat = await fs.stat(binary.filePath);
+        const isHugeBinary = binStat.size > 8 * 1024 * 1024;
+        const isMediumBinary = !isHugeBinary && binStat.size > 2 * 1024 * 1024;
+        const analysisTimeoutPerFileSec = isHugeBinary ? 75 : isMediumBinary ? 120 : undefined;
+        const maxFunctions = isHugeBinary ? 600 : isMediumBinary ? 1500 : undefined;
+        const decompileTimeBudgetSec = isHugeBinary ? 90 : isMediumBinary ? 150 : undefined;
+
         const args = buildGhidraHeadlessArgs({
           projectDir: tempProjDir,
           projectName: `ar_desktop_${baseName}`,
@@ -418,10 +439,13 @@ export async function runDesktopReversePipeline(
           scriptDir,
           outputCPath,
           outputMetaJsonPath,
+          analysisTimeoutPerFileSec,
+          maxFunctions,
+          decompileTimeBudgetSec,
         });
 
         await runner(ghidraPath, args, {
-          timeoutMs: options.timeoutMs ?? 5 * 60 * 1000,
+          timeoutMs: options.timeoutMs ?? 8 * 60 * 1000,
           signal: options.signal,
           env: {
             GHIDRA_HEADLESS_MAXMEM: `${memLimits.ghidraMaxHeapMb}M`,
@@ -435,14 +459,17 @@ export async function runDesktopReversePipeline(
 
         if (fsSync.existsSync(outputCPath)) {
           nativeItem.decompiledCPath = outputCPath;
+          nativeItem.decompiledCFiles = [outputCPath];
           nativeItem.ghidraUsed = true;
           cmakeTargets.push({
             name: baseName,
             sourcePath: `src/native/${cFileName}`,
+            sourcePaths: [`src/native/${cFileName}`],
             isLibrary:
               binary.format === 'elf-so' ||
               binary.format === 'pe-dll' ||
               binary.format === 'macos-dylib',
+            nativeItemIndex: nativeResults.length,
           });
         }
 
@@ -585,6 +612,33 @@ export async function runDesktopReversePipeline(
 
   let cmakePath: string | undefined;
   let ghidraTypesHeaderPath: string | undefined;
+  let modularSplitCount = 0;
+
+  // Split large monolithic C files (>100 funcs or >150 KB) into modular chunks for FTS5, Monaco & AI
+  for (const target of cmakeTargets) {
+    const absC = path.join(resolvedOut, target.sourcePath);
+    if (!fsSync.existsSync(absC)) continue;
+    const splitRes = await splitLargeCFileIfNeeded({
+      outputDir: resolvedOut,
+      cFilePath: absC,
+      baseName: target.name,
+    });
+    if (splitRes.split) {
+      modularSplitCount += splitRes.chunkCount;
+      target.sourcePaths = splitRes.sourceRelPaths;
+      const item = nativeResults[target.nativeItemIndex];
+      if (item) {
+        item.decompiledCFiles = splitRes.sourceRelPaths.map((p) => path.join(resolvedOut, p));
+        item.decompiledCPath = item.decompiledCFiles[0];
+        item.headerPath = splitRes.headerRelPath
+          ? path.join(resolvedOut, splitRes.headerRelPath)
+          : undefined;
+      }
+      log(
+        `Split large C output ${target.name} (${splitRes.totalFunctions} funcs) into ${splitRes.chunkCount} modular files + ${splitRes.headerRelPath}`
+      );
+    }
+  }
 
   if (cmakeTargets.length > 0) {
     const includeDir = path.join(resolvedOut, 'include');
@@ -606,8 +660,12 @@ export async function runDesktopReversePipeline(
   // Clean temporary .work staging folder before indexing
   await fs.rm(workDir, { recursive: true, force: true });
 
+  const actualCFilesCount = fsSync.existsSync(nativeOutDir)
+    ? (await collectFilesRecursive(nativeOutDir, '.c')).length
+    : deobf.cFilesProcessed;
+
   const sourceFilesCount =
-    deobf.cFilesProcessed +
+    actualCFilesCount +
     totalCsFiles +
     electronFilesCount +
     (ghidraTypesHeaderPath ? 1 : 0);
@@ -649,16 +707,51 @@ export async function runDesktopReversePipeline(
     signal: options.signal,
   });
 
+  // Build persistent multi-language Tree-sitter AST Symbol Hash Table (JSON + Markdown + SQLite)
+  let symbolTableStats: SymbolHashTable['stats'] | undefined;
+  try {
+    const symTable = await buildWorkspaceSymbolTable(resolvedOut, {
+      persist: true,
+      signal: options.signal,
+      callbackUrl: options.callbackUrl,
+      onLog: log,
+    });
+    symbolTableStats = symTable.stats;
+    log(
+      `Indexed AST Symbol Hash Table: ${symTable.stats.totalSymbols} symbols (${symTable.stats.functions} fn, ${symTable.stats.variables} var, ${symTable.stats.callEdges} call-edges)`
+    );
+  } catch (astErr) {
+    const msg = astErr instanceof Error ? astErr.message : String(astErr);
+    warnings.push(`AST symbol table warning: ${msg}`);
+  }
+
   const report: DesktopPipelineReport = {
     ...partialReport,
     durationMs: Date.now() - startedAt,
     workspaceDbPath: workspaceDb.dbPath,
+    symbolTableStats,
   };
 
   await fs.writeFile(
     path.join(metaDir, 'desktop-report.json'),
     JSON.stringify(report, null, 2),
     'utf8'
+  );
+
+  await emitPipelineCallback(
+    'desktop:modular_ast_indexed',
+    {
+      stage: 'desktop_modular_ast_indexed',
+      platform: report.platform,
+      format: report.format,
+      modularChunksCount: modularSplitCount,
+      indexedFiles: indexStats.indexedFiles,
+      indexedFtsFiles: indexStats.indexedFtsFiles,
+      totalSymbols: symbolTableStats?.totalSymbols ?? 0,
+      functions: symbolTableStats?.functions ?? 0,
+      callEdges: symbolTableStats?.callEdges ?? 0,
+    },
+    { callbackUrl: options.callbackUrl }
   );
 
   await emitPipelineCallback(

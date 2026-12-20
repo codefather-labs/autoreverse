@@ -31,9 +31,12 @@ const CHANNELS = {
   WORKSPACE_READ_FILE: 'autoreverse:workspace:read-file',
   WORKSPACE_SEARCH: 'autoreverse:workspace:search',
   WORKSPACE_METADATA: 'autoreverse:workspace:metadata',
+  WORKSPACE_SYMBOLS: 'autoreverse:workspace:symbols',
+  WORKSPACE_SYMBOL_STACK: 'autoreverse:workspace:symbol-stack',
   WORKSPACE_OPEN_FOLDER: 'autoreverse:workspace:open-folder',
   AI_SCAN: 'autoreverse:ai:scan',
   AI_PREVIEW: 'autoreverse:ai:preview',
+  AI_DEOBF_CALLSTACK: 'autoreverse:ai:deobf-callstack',
   AI_APPLY: 'autoreverse:ai:apply',
   AI_ROLLBACK: 'autoreverse:ai:rollback',
   BENCHMARK_LOAD_CACHED: 'autoreverse:benchmark:load-cached',
@@ -83,11 +86,17 @@ const api = {
     ipcRenderer.invoke(CHANNELS.WORKSPACE_SEARCH, rootDir, query),
   getWorkspaceMetadata: (rootDir: string) =>
     ipcRenderer.invoke(CHANNELS.WORKSPACE_METADATA, rootDir),
+  getWorkspaceSymbols: (rootDir: string, options?: { rebuild?: boolean }) =>
+    ipcRenderer.invoke(CHANNELS.WORKSPACE_SYMBOLS, rootDir, options),
+  getWorkspaceSymbolStack: (rootDir: string, fnHash: string, depth?: number) =>
+    ipcRenderer.invoke(CHANNELS.WORKSPACE_SYMBOL_STACK, rootDir, fnHash, depth),
   openFolderExternal: (folderPath: string) =>
     ipcRenderer.invoke(CHANNELS.WORKSPACE_OPEN_FOLDER, folderPath),
   aiScan: (projectDir: string) => ipcRenderer.invoke(CHANNELS.AI_SCAN, projectDir),
   aiPreview: (params: Record<string, unknown>) =>
     ipcRenderer.invoke(CHANNELS.AI_PREVIEW, params),
+  aiDeobfCallStack: (params: Record<string, unknown>) =>
+    ipcRenderer.invoke(CHANNELS.AI_DEOBF_CALLSTACK, params),
   aiApply: (projectDir: string, preview: unknown) =>
     ipcRenderer.invoke(CHANNELS.AI_APPLY, projectDir, preview),
   aiRollback: (projectDir: string) =>

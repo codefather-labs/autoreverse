@@ -1149,6 +1149,8 @@ export async function planAiDeobfuscation(options: {
   projectDir: string;
   config: AiDeobfConfig;
   maxFiles?: number;
+  maxFunctions?: number;
+  useCallStackAst?: boolean;
   preferredPackage?: string;
   signal?: AbortSignal;
   callbackUrl?: string;
@@ -1157,6 +1159,20 @@ export async function planAiDeobfuscation(options: {
 }): Promise<AiDeobfPreview> {
   if (options.signal?.aborted) {
     throw new CommandCancelledError('AI deobfuscation cancelled before start');
+  }
+
+  if (options.useCallStackAst) {
+    const { planCallStackDeobfuscation } = await import('../ast/callstack-deobf.js');
+    const csRes = await planCallStackDeobfuscation({
+      projectDir: options.projectDir,
+      config: options.config,
+      maxFunctions: options.maxFunctions ?? (options.maxFiles ? options.maxFiles * 3 : 20),
+      signal: options.signal,
+      callbackUrl: options.callbackUrl,
+      onLog: options.onLog,
+      onSubProgress: options.onSubProgress,
+    });
+    return csRes.preview;
   }
 
   const log = options.onLog ?? (() => {});
@@ -1285,6 +1301,17 @@ export async function applyAiDeobfuscationPreview(
       snapshot.createdFiles.push(diff.newRelativePath);
       await fs.rm(origAbs, { force: true });
       filesRenamed.push({ from: diff.originalRelativePath, to: diff.newRelativePath });
+    }
+  }
+
+  // Snapshot existing AST symbol-table metadata files so 1-click rollback restores them byte-for-byte
+  for (const metaRel of ['.autoreverse/symbol-table.json', '.autoreverse/SYMBOL_MAP.md']) {
+    const metaAbs = path.join(resolvedRoot, metaRel);
+    if (fsSync.existsSync(metaAbs)) {
+      snapshot.files.push({
+        relativePath: metaRel,
+        content: await fs.readFile(metaAbs, 'utf8'),
+      });
     }
   }
 
