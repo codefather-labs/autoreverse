@@ -69,6 +69,9 @@ export function detectAstLanguage(filePath: string): AstLanguage | null {
 
 function getSearchRoots(): string[] {
   const roots: string[] = [];
+  if (process.env.AUTOREVERSE_RESOURCES_PATH) {
+    roots.push(path.resolve(process.env.AUTOREVERSE_RESOURCES_PATH));
+  }
   const resPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   if (resPath) roots.push(resPath);
   roots.push(process.cwd());

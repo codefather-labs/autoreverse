@@ -1,13 +1,11 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import AdmZip from 'adm-zip';
 import { emitPipelineCallback } from '../debug/callback-client.js';
-
-const execFileAsync = promisify(execFile);
+import { resolveSpawnSpec } from '../process/streaming-runner.js';
 
 export const PINNED_TOOLS = {
   jadx: {
@@ -75,30 +73,81 @@ export interface ToolManagerOptions {
   ghidraInstallDir?: string;
   ollamaEndpoint?: string;
   callbackUrl?: string;
+  /** Override host platform (defaults to `process.platform`; useful for cross-OS tests). */
+  platform?: NodeJS.Platform;
+  /** Override home directory (defaults to `os.homedir()`). */
+  homeDir?: string;
+  /** Override environment variables (defaults to `process.env`). */
+  env?: NodeJS.ProcessEnv;
 }
 
-export function getDefaultToolsDir(): string {
-  if (process.env.AUTOREVERSE_TOOLS_DIR) {
-    return process.env.AUTOREVERSE_TOOLS_DIR;
+export function getDefaultToolsDir(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir: string = os.homedir()
+): string {
+  if (env.AUTOREVERSE_TOOLS_DIR) {
+    return env.AUTOREVERSE_TOOLS_DIR;
   }
-  return path.join(os.homedir(), '.local', 'share', 'autoreverse', 'tools');
+  const pathLib = platform === 'win32' ? path.win32 : path.posix;
+  if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA || pathLib.join(homeDir, 'AppData', 'Local');
+    return pathLib.join(localAppData, 'AutoReverse', 'tools');
+  }
+  if (platform === 'darwin') {
+    return pathLib.join(homeDir, 'Library', 'Application Support', 'AutoReverse', 'tools');
+  }
+  return pathLib.join(homeDir, '.local', 'share', 'autoreverse', 'tools');
 }
 
 function isZipMagic(buf: Buffer): boolean {
   return buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
 }
 
-async function whichBinary(name: string): Promise<string | undefined> {
-  const pathEnv = process.env.PATH || '';
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue;
-    const candidate = path.join(dir, name);
-    try {
-      await fs.access(candidate, fsSync.constants.X_OK);
-      const stat = await fs.stat(candidate);
-      if (stat.isFile()) return candidate;
-    } catch {
-      // continue searching PATH
+export async function whichBinary(
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<string | undefined> {
+  const pathEnv = env.PATH || env.Path || '';
+  const delimiter = platform === 'win32' ? ';' : ':';
+  const accessMode = platform === 'win32' ? fsSync.constants.F_OK : fsSync.constants.X_OK;
+
+  const candidateNames: string[] = [name];
+  if (platform === 'win32') {
+    const rawPathext = env.PATHEXT || '.EXE;.CMD;.BAT;.COM';
+    const exts = rawPathext
+      .split(';')
+      .map((e) => e.trim())
+      .filter((e) => e.startsWith('.'));
+    const lowerName = name.toLowerCase();
+    const alreadyHasExt = exts.some((e) => lowerName.endsWith(e.toLowerCase()));
+    if (!alreadyHasExt) {
+      const seen = new Set<string>([lowerName]);
+      for (const ext of exts) {
+        for (const variant of [ext.toLowerCase(), ext.toUpperCase()]) {
+          const full = `${name}${variant}`;
+          if (!seen.has(full)) {
+            seen.add(full);
+            candidateNames.push(full);
+          }
+        }
+      }
+    }
+  }
+
+  for (const dir of pathEnv.split(delimiter)) {
+    const trimmedDir = dir.trim().replace(/^"(.*)"$/, '$1');
+    if (!trimmedDir) continue;
+    for (const candidateName of candidateNames) {
+      const candidate = path.join(trimmedDir, candidateName);
+      try {
+        await fs.access(candidate, accessMode);
+        const stat = await fs.stat(candidate);
+        if (stat.isFile()) return candidate;
+      } catch {
+        // continue searching PATH
+      }
     }
   }
   return undefined;
@@ -107,16 +156,57 @@ async function whichBinary(name: string): Promise<string | undefined> {
 async function runVersionProbe(
   bin: string,
   args: string[],
-  timeoutMs = 8000
+  timeoutMs = 8000,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env
 ): Promise<string | undefined> {
-  try {
-    const { stdout, stderr } = await execFileAsync(bin, args, { timeout: timeoutMs });
-    const combined = `${stdout}\n${stderr}`.trim();
-    const firstLine = combined.split(/\r?\n/).find((l) => l.trim().length > 0);
-    return firstLine?.trim();
-  } catch {
-    return undefined;
-  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let out = '';
+    const spec = resolveSpawnSpec(bin, args, platform, env);
+    const child = spawn(spec.command, spec.args, {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
+    });
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      resolve(undefined);
+    }, timeoutMs);
+    timer.unref?.();
+
+    const onData = (chunk: Buffer | string) => {
+      if (out.length < 4096) {
+        out += chunk.toString();
+      }
+    };
+    child.stdout?.on('data', onData);
+    child.stderr?.on('data', onData);
+    child.on('error', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(undefined);
+    });
+    child.on('close', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const firstLine = out
+        .trim()
+        .split(/\r?\n/)
+        .find((l) => l.trim().length > 0);
+      resolve(firstLine?.trim());
+    });
+  });
 }
 
 function compareSemverLike(a: string, b: string): number {
@@ -140,21 +230,28 @@ export class ToolManager {
   private readonly ghidraInstallDir?: string;
   private readonly ollamaEndpoint: string;
   private readonly callbackUrl?: string;
+  private readonly platform: NodeJS.Platform;
+  private readonly homeDir: string;
+  private readonly env: NodeJS.ProcessEnv;
 
   constructor(options: ToolManagerOptions = {}) {
-    this.toolsDir = options.toolsDir ?? getDefaultToolsDir();
+    this.platform = options.platform ?? process.platform;
+    this.homeDir = options.homeDir ?? os.homedir();
+    this.env = options.env ?? process.env;
+    this.toolsDir = options.toolsDir ?? getDefaultToolsDir(this.platform, this.env, this.homeDir);
     this.jadxVersion = options.jadxVersion ?? PINNED_TOOLS.jadx.version;
     this.jadxUrl = options.jadxUrl ?? PINNED_TOOLS.jadx.url;
     this.apktoolVersion = options.apktoolVersion ?? PINNED_TOOLS.apktool.version;
     this.apktoolUrl = options.apktoolUrl ?? PINNED_TOOLS.apktool.url;
     this.androidSdkRoot = options.androidSdkRoot;
     this.ghidraInstallDir = options.ghidraInstallDir;
-    this.ollamaEndpoint = (options.ollamaEndpoint ?? process.env.OLLAMA_HOST ?? 'http://127.0.0.1:11434').replace(/\/+$/, '');
+    this.ollamaEndpoint = (options.ollamaEndpoint ?? this.env.OLLAMA_HOST ?? 'http://127.0.0.1:11434').replace(/\/+$/, '');
     this.callbackUrl = options.callbackUrl;
   }
 
   getManagedJadxBinPath(): string {
-    return path.join(this.toolsDir, `jadx-${this.jadxVersion}`, 'bin', 'jadx');
+    const binName = this.platform === 'win32' ? 'jadx.bat' : 'jadx';
+    return path.join(this.toolsDir, `jadx-${this.jadxVersion}`, 'bin', binName);
   }
 
   getManagedApktoolJarPath(): string {
@@ -162,11 +259,11 @@ export class ToolManager {
   }
 
   async detectBinary(name: string, versionArgs: string[] = ['--version']): Promise<ToolStatus> {
-    const binPath = await whichBinary(name);
+    const binPath = await whichBinary(name, this.platform, this.env);
     if (!binPath) {
       return { name, available: false, source: 'missing' };
     }
-    const version = await runVersionProbe(binPath, versionArgs);
+    const version = await runVersionProbe(binPath, versionArgs, 8000, this.platform, this.env);
     return {
       name,
       available: true,
@@ -179,7 +276,7 @@ export class ToolManager {
   async detectJadx(): Promise<ToolStatus> {
     const managedPath = this.getManagedJadxBinPath();
     if (fsSync.existsSync(managedPath)) {
-      const version = await runVersionProbe(managedPath, ['--version']);
+      const version = await runVersionProbe(managedPath, ['--version'], 8000, this.platform, this.env);
       return {
         name: 'jadx',
         available: true,
@@ -189,9 +286,9 @@ export class ToolManager {
       };
     }
 
-    const systemPath = await whichBinary('jadx');
+    const systemPath = await whichBinary('jadx', this.platform, this.env);
     if (systemPath) {
-      const version = await runVersionProbe(systemPath, ['--version']);
+      const version = await runVersionProbe(systemPath, ['--version'], 8000, this.platform, this.env);
       return {
         name: 'jadx',
         available: true,
@@ -207,9 +304,9 @@ export class ToolManager {
   async detectApktool(): Promise<ToolStatus> {
     const managedJar = this.getManagedApktoolJarPath();
     if (fsSync.existsSync(managedJar)) {
-      const javaPath = await whichBinary('java');
+      const javaPath = await whichBinary('java', this.platform, this.env);
       const version = javaPath
-        ? await runVersionProbe(javaPath, ['-jar', managedJar, '--version'])
+        ? await runVersionProbe(javaPath, ['-jar', managedJar, '--version'], 8000, this.platform, this.env)
         : this.apktoolVersion;
       return {
         name: 'apktool',
@@ -220,9 +317,9 @@ export class ToolManager {
       };
     }
 
-    const systemPath = await whichBinary('apktool');
+    const systemPath = await whichBinary('apktool', this.platform, this.env);
     if (systemPath) {
-      const version = await runVersionProbe(systemPath, ['--version']);
+      const version = await runVersionProbe(systemPath, ['--version'], 8000, this.platform, this.env);
       return {
         name: 'apktool',
         available: true,
@@ -236,12 +333,18 @@ export class ToolManager {
   }
 
   async detectAndroidSdk(): Promise<AndroidSdkInfo> {
+    const localAppData = this.env.LOCALAPPDATA || path.join(this.homeDir, 'AppData', 'Local');
     const candidates = [
       this.androidSdkRoot,
-      process.env.ANDROID_SDK_ROOT,
-      process.env.ANDROID_HOME,
-      path.join(os.homedir(), 'Android', 'Sdk'),
-      '/usr/lib/android-sdk',
+      this.env.ANDROID_SDK_ROOT,
+      this.env.ANDROID_HOME,
+      ...(this.platform === 'win32'
+        ? [path.join(localAppData, 'Android', 'Sdk')]
+        : this.platform === 'darwin'
+          ? [path.join(this.homeDir, 'Library', 'Android', 'sdk')]
+          : []),
+      path.join(this.homeDir, 'Android', 'Sdk'),
+      ...(this.platform === 'linux' ? ['/usr/lib/android-sdk'] : []),
     ].filter((p): p is string => Boolean(p));
 
     for (const root of candidates) {
@@ -279,16 +382,23 @@ export class ToolManager {
         }
       }
 
-      const pick = (name: string): string | undefined => {
+      const pick = (names: string[]): string | undefined => {
         if (!buildToolsDir) return undefined;
-        const p = path.join(buildToolsDir, name);
-        return fsSync.existsSync(p) ? p : undefined;
+        for (const name of names) {
+          const p = path.join(buildToolsDir, name);
+          if (fsSync.existsSync(p)) return p;
+        }
+        return undefined;
       };
 
-      const aapt2Path = pick('aapt2');
-      const d8Path = pick('d8');
-      const apksignerPath = pick('apksigner');
-      const zipalignPath = pick('zipalign');
+      const aapt2Path = pick(this.platform === 'win32' ? ['aapt2.exe', 'aapt2'] : ['aapt2']);
+      const d8Path = pick(this.platform === 'win32' ? ['d8.bat', 'd8.exe', 'd8'] : ['d8']);
+      const apksignerPath = pick(
+        this.platform === 'win32' ? ['apksigner.bat', 'apksigner.exe', 'apksigner'] : ['apksigner']
+      );
+      const zipalignPath = pick(
+        this.platform === 'win32' ? ['zipalign.exe', 'zipalign'] : ['zipalign']
+      );
 
       if (aapt2Path || androidJarPath) {
         return {
@@ -309,39 +419,91 @@ export class ToolManager {
     return { available: false };
   }
 
+  private async collectGhidraDirsInParent(parentDir: string): Promise<string[]> {
+    if (!fsSync.existsSync(parentDir)) return [];
+    try {
+      const entries = await fs.readdir(parentDir, { withFileTypes: true });
+      return entries
+        .filter((e) => e.isDirectory() && e.name.toLowerCase().startsWith('ghidra_'))
+        .map((e) => e.name)
+        .sort(compareSemverLike)
+        .map((name) => path.join(parentDir, name));
+    } catch {
+      return [];
+    }
+  }
+
   async detectGhidra(): Promise<ToolStatus> {
     const candidates: Array<{ dir: string; source: 'env' | 'system' }> = [];
     if (this.ghidraInstallDir) {
       candidates.push({ dir: this.ghidraInstallDir, source: 'env' });
     }
-    if (process.env.GHIDRA_INSTALL_DIR) {
-      candidates.push({ dir: process.env.GHIDRA_INSTALL_DIR, source: 'env' });
+    if (this.env.GHIDRA_INSTALL_DIR) {
+      candidates.push({ dir: this.env.GHIDRA_INSTALL_DIR, source: 'env' });
     }
 
-    try {
-      const homeEntries = await fs.readdir(os.homedir(), { withFileTypes: true });
-      for (const entry of homeEntries) {
-        if (entry.isDirectory() && entry.name.toLowerCase().startsWith('ghidra_')) {
-          candidates.push({ dir: path.join(os.homedir(), entry.name), source: 'system' });
+    const scanParents: string[] = [this.homeDir];
+    if (this.platform === 'win32') {
+      const localAppData = this.env.LOCALAPPDATA || path.join(this.homeDir, 'AppData', 'Local');
+      scanParents.push('C:\\', 'C:\\Program Files', 'C:\\Tools', path.join(localAppData, 'AutoReverse'));
+    } else if (this.platform === 'darwin') {
+      scanParents.push('/Applications', '/opt');
+    } else {
+      scanParents.push('/opt');
+    }
+
+    for (const parent of scanParents) {
+      const found = await this.collectGhidraDirsInParent(parent);
+      for (const dir of found) {
+        candidates.push({ dir, source: 'system' });
+      }
+    }
+
+    if (this.platform === 'win32') {
+      candidates.push({ dir: 'C:\\ghidra', source: 'system' });
+    } else if (this.platform === 'darwin') {
+      for (const cellarRoot of ['/opt/homebrew/Cellar/ghidra', '/usr/local/Cellar/ghidra']) {
+        if (fsSync.existsSync(cellarRoot)) {
+          try {
+            const versions = (await fs.readdir(cellarRoot, { withFileTypes: true }))
+              .filter((e) => e.isDirectory())
+              .map((e) => e.name)
+              .sort(compareSemverLike);
+            for (const ver of versions) {
+              candidates.push({ dir: path.join(cellarRoot, ver, 'libexec'), source: 'system' });
+            }
+          } catch {
+            // ignore
+          }
         }
       }
-    } catch {
-      // ignore unreadable home dir
+      candidates.push({ dir: '/opt/ghidra', source: 'system' });
+    } else {
+      candidates.push({ dir: '/opt/ghidra', source: 'system' });
     }
 
-    candidates.push({ dir: '/opt/ghidra', source: 'system' });
+    const headlessNames =
+      this.platform === 'win32'
+        ? ['analyzeHeadless.bat', 'analyzeHeadless']
+        : ['analyzeHeadless'];
 
     for (const candidate of candidates) {
-      const headless = path.join(candidate.dir, 'support', 'analyzeHeadless');
-      if (fsSync.existsSync(headless)) {
-        const versionMatch = path.basename(candidate.dir).match(/ghidra_([0-9.]+)/i);
-        return {
-          name: 'ghidra',
-          available: true,
-          path: headless,
-          version: versionMatch ? versionMatch[1] : path.basename(candidate.dir),
-          source: candidate.source,
-        };
+      for (const headlessName of headlessNames) {
+        const headless = path.join(candidate.dir, 'support', headlessName);
+        if (fsSync.existsSync(headless)) {
+          const baseName = path.basename(candidate.dir);
+          const parentBase = path.basename(path.dirname(candidate.dir));
+          const versionMatch =
+            baseName.match(/ghidra[_-]([0-9]+(?:\.[0-9]+)*)/i) ||
+            (baseName === 'libexec' ? parentBase.match(/^([0-9]+(?:\.[0-9]+)*)$/) : null);
+          return {
+            name: 'ghidra',
+            available: true,
+            path: headless,
+            version: versionMatch ? versionMatch[1] : baseName,
+            source: candidate.source,
+          };
+        }
       }
     }
 
@@ -349,22 +511,23 @@ export class ToolManager {
   }
 
   async detectIlspy(): Promise<ToolStatus> {
+    const binName = this.platform === 'win32' ? 'ilspycmd.exe' : 'ilspycmd';
     const candidates: Array<{ path: string; source: 'env' | 'system' | 'managed' }> = [];
-    if (process.env.ILSPYCMD_PATH) {
-      candidates.push({ path: process.env.ILSPYCMD_PATH, source: 'env' });
+    if (this.env.ILSPYCMD_PATH) {
+      candidates.push({ path: this.env.ILSPYCMD_PATH, source: 'env' });
     }
-    const sysPath = await whichBinary('ilspycmd');
+    const sysPath = await whichBinary('ilspycmd', this.platform, this.env);
     if (sysPath) {
       candidates.push({ path: sysPath, source: 'system' });
     }
     candidates.push(
-      { path: path.join(os.homedir(), '.dotnet', 'tools', 'ilspycmd'), source: 'system' },
-      { path: path.join(this.toolsDir, 'ilspycmd', 'ilspycmd'), source: 'managed' }
+      { path: path.join(this.homeDir, '.dotnet', 'tools', binName), source: 'system' },
+      { path: path.join(this.toolsDir, 'ilspycmd', binName), source: 'managed' }
     );
 
     for (const candidate of candidates) {
       if (fsSync.existsSync(candidate.path)) {
-        const version = await runVersionProbe(candidate.path, ['--version']);
+        const version = await runVersionProbe(candidate.path, ['--version'], 8000, this.platform, this.env);
         return {
           name: 'ilspycmd',
           available: true,
@@ -477,7 +640,7 @@ export class ToolManager {
   async ensureJadx(options: { force?: boolean } = {}): Promise<ToolStatus> {
     const binPath = this.getManagedJadxBinPath();
     if (!options.force && fsSync.existsSync(binPath)) {
-      const version = await runVersionProbe(binPath, ['--version']);
+      const version = await runVersionProbe(binPath, ['--version'], 8000, this.platform, this.env);
       return {
         name: 'jadx',
         available: true,
@@ -506,13 +669,15 @@ export class ToolManager {
       throw new Error(`Extracted JADX archive does not contain expected binary: ${binPath}`);
     }
 
-    await fs.chmod(binPath, 0o755);
-    const guiBin = path.join(extractDir, 'bin', 'jadx-gui');
-    if (fsSync.existsSync(guiBin)) {
-      await fs.chmod(guiBin, 0o755);
+    if (this.platform !== 'win32') {
+      await fs.chmod(binPath, 0o755);
+      const guiBin = path.join(extractDir, 'bin', 'jadx-gui');
+      if (fsSync.existsSync(guiBin)) {
+        await fs.chmod(guiBin, 0o755);
+      }
     }
 
-    const version = await runVersionProbe(binPath, ['--version']);
+    const version = await runVersionProbe(binPath, ['--version'], 8000, this.platform, this.env);
     return {
       name: 'jadx',
       available: true,
@@ -525,9 +690,9 @@ export class ToolManager {
   async ensureApktool(options: { force?: boolean } = {}): Promise<ToolStatus> {
     const jarPath = this.getManagedApktoolJarPath();
     if (!options.force && fsSync.existsSync(jarPath)) {
-      const javaPath = await whichBinary('java');
+      const javaPath = await whichBinary('java', this.platform, this.env);
       const version = javaPath
-        ? await runVersionProbe(javaPath, ['-jar', jarPath, '--version'])
+        ? await runVersionProbe(javaPath, ['-jar', jarPath, '--version'], 8000, this.platform, this.env)
         : this.apktoolVersion;
       return {
         name: 'apktool',
@@ -544,9 +709,9 @@ export class ToolManager {
       throw new Error(`Downloaded Apktool artifact is not a valid JAR/ZIP file (${this.apktoolUrl})`);
     }
 
-    const javaPath = await whichBinary('java');
+    const javaPath = await whichBinary('java', this.platform, this.env);
     const version = javaPath
-      ? await runVersionProbe(javaPath, ['-jar', jarPath, '--version'])
+      ? await runVersionProbe(javaPath, ['-jar', jarPath, '--version'], 8000, this.platform, this.env)
       : this.apktoolVersion;
 
     return {

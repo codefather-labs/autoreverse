@@ -189,8 +189,8 @@ export const App: React.FC = () => {
       stage: 'inspect',
       status: 'started',
       percent: 1,
-      message: `Starting reverse for ${apkPaths.length} APK(s)...`,
-      detail: `Preparing ${apkPaths[0].split('/').pop()}...`,
+      message: `Starting reverse for ${apkPaths.length} target(s)...`,
+      detail: `Preparing ${apkPaths[0].split(/[\\/]/).pop()}...`,
       elapsedMs: 0,
       timestamp: new Date().toISOString(),
     });
@@ -376,13 +376,13 @@ export const App: React.FC = () => {
             <aside className="sidebar">
               <div style={{ padding: '10px 10px 8px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                 <div className="mono" style={{ fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={workspaceDir}>
-                  {workspaceDir ? workspaceDir.split('/').pop() : 'No project open'}
+                  {workspaceDir ? workspaceDir.split(/[\\/]/).pop() : 'No project open'}
                 </div>
                 {workspaceDir && (
                   <button
                     className="btn"
                     style={{ padding: '3px 8px', fontSize: 11, flexShrink: 0 }}
-                    title={`Open ${workspaceDir} in Linux file manager`}
+                    title={`Open ${workspaceDir} in system file manager`}
                     onClick={() => window.autoReverse?.openFolderExternal(workspaceDir)}
                   >
                     <FolderOpen size={12} /> Folder

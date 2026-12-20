@@ -43,6 +43,7 @@ describe('ToolManager download & ApkInspector callback integration (mocked)', ()
 
     const fakeJadxZip = new AdmZip();
     fakeJadxZip.addFile('bin/jadx', Buffer.from('#!/bin/sh\necho "1.5.7-mock"\n'));
+    fakeJadxZip.addFile('bin/jadx.bat', Buffer.from('@echo off\r\necho 1.5.7-mock\r\n'));
     const jadxZipBuf = fakeJadxZip.toBuffer();
 
     const fakeApktoolJar = new AdmZip();

@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "resolveJsonModule": true
   },
-  "include": ["src/core", "src/electron"]
+  "include": ["src/core", "src/electron", "src/cli"]
 }

@@ -369,7 +369,7 @@ export async function reconstructProject(
       if (name === 'R.java' || /^R\$.*\.java$/.test(name)) {
         const target = path.join(pkgPath, name);
         await fs.rm(target, { force: true });
-        generatedFilesRemoved.push(path.relative(outputDir, target));
+        generatedFilesRemoved.push(path.relative(outputDir, target).replace(/\\/g, '/'));
       }
     }
   }
@@ -401,7 +401,7 @@ export async function reconstructProject(
       }
     }
     await fs.rm(bp.filePath, { force: true });
-    generatedFilesRemoved.push(path.relative(outputDir, bp.filePath));
+    generatedFilesRemoved.push(path.relative(outputDir, bp.filePath).replace(/\\/g, '/'));
   }
 
   // 5. Process all Java files: resolve R.* IDs, clean JADX boilerplate, detect Kotlin metadata
@@ -415,7 +415,7 @@ export async function reconstructProject(
     }
     const filePath = javaFiles[i];
     const raw = await fs.readFile(filePath, 'utf8');
-    const kotlinMeta = inspectKotlinMetadata(raw, path.relative(outputDir, filePath));
+    const kotlinMeta = inspectKotlinMetadata(raw, path.relative(outputDir, filePath).replace(/\\/g, '/'));
     if (kotlinMeta) {
       kotlinClasses.push(kotlinMeta);
     }

@@ -22,11 +22,12 @@ afterEach(async () => {
 
 describe('ApkBuilder unit tests', () => {
   it('resolves canonical Android project paths', () => {
+    const base = path.resolve('/work/sample');
     const p = resolveAndroidProjectPaths('/work/sample');
-    expect(p.manifestPath).toBe('/work/sample/app/src/main/AndroidManifest.xml');
-    expect(p.resDir).toBe('/work/sample/app/src/main/res');
-    expect(p.javaDir).toBe('/work/sample/app/src/main/java');
-    expect(p.assetsDir).toBe('/work/sample/app/src/main/assets');
+    expect(p.manifestPath).toBe(path.join(base, 'app', 'src', 'main', 'AndroidManifest.xml'));
+    expect(p.resDir).toBe(path.join(base, 'app', 'src', 'main', 'res'));
+    expect(p.javaDir).toBe(path.join(base, 'app', 'src', 'main', 'java'));
+    expect(p.assetsDir).toBe(path.join(base, 'app', 'src', 'main', 'assets'));
   });
 
   it('creates debug keystore via keytool only when absent', async () => {

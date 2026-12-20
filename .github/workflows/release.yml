@@ -1,4 +1,4 @@
-name: Release Linux Packages
+name: Release Multi-OS Packages
 
 on:
   push:
@@ -15,8 +15,8 @@ permissions:
   contents: write
 
 jobs:
-  release-linux:
-    name: Build & Publish Linux x64 Release
+  build-linux:
+    name: Build Linux x64 Packages
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -41,13 +41,97 @@ jobs:
       - name: Build & package Linux artifacts (AppImage, deb, tar.gz)
         run: npm run package:linux
 
-      - name: Generate SHA-256 checksums
-        working-directory: release
+      - name: Smoke-test packaged standalone Linux CLI
+        run: |
+          chmod +x release/linux-unpacked/autoreverse-cli.sh
+          ./release/linux-unpacked/autoreverse-cli.sh --version
+          ./release/linux-unpacked/autoreverse-cli.sh tools --json
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x64
+          if-no-files-found: error
+          path: |
+            release/*.AppImage
+            release/*.deb
+            release/*.tar.gz
+
+  build-windows:
+    name: Build Windows x64 Packages
+    runs-on: windows-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & test suite
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build & package Windows artifacts (NSIS installer + portable zip)
+        run: npm run package:win
+
+      - name: Smoke-test packaged standalone Windows CLI
+        shell: cmd
+        run: |
+          release\win-unpacked\autoreverse-cli.cmd --version
+          release\win-unpacked\autoreverse-cli.cmd tools --json
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          if-no-files-found: error
+          path: |
+            release/AutoReverse-Setup-*.exe
+            release/AutoReverse-*-win-x64.zip
+
+  # Future macOS milestone: add `build-macos` (`runs-on: macos-latest`, `npm run package:mac`,
+  # uploading `release/*.dmg` and `release/*-mac-*.zip`) and include `build-macos` in `publish-release.needs`.
+
+  publish-release:
+    name: Generate Unified SHA256SUMS & Publish Release
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-linux-x64
+          path: release-assets
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows-x64
+          path: release-assets
+
+      - name: Generate unified SHA-256 checksums
+        working-directory: release-assets
         run: |
           shopt -s nullglob
-          files=(*.AppImage *.deb *.tar.gz)
+          files=(*.AppImage *.deb *.tar.gz *.exe *.zip *.dmg)
           if [ ${#files[@]} -eq 0 ]; then
-            echo "No release artifacts generated!" >&2
+            echo "No release artifacts found!" >&2
             exit 1
           fi
           sha256sum "${files[@]}" > SHA256SUMS.txt
@@ -59,7 +143,9 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release/*.AppImage
-            release/*.deb
-            release/*.tar.gz
-            release/SHA256SUMS.txt
+            release-assets/*.AppImage
+            release-assets/*.deb
+            release-assets/*.tar.gz
+            release-assets/*.exe
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt

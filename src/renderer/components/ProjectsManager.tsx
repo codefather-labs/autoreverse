@@ -338,7 +338,7 @@ export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
                 <span className="badge badge-info" style={{ fontSize: 10, padding: '1px 5px' }}>
                   {inferPlatformLabelFromPath(apk)}
                 </span>
-                {apk.split('/').pop()}
+                {apk.split(/[\\/]/).pop()}
                 {!busyBatch && (
                   <X
                     size={13}
@@ -492,7 +492,7 @@ export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <strong className="mono" style={{ fontSize: 13 }}>
               {activeItem?.fileName ??
-                (stagedApks.length > 0 ? stagedApks[0].split('/').pop() : 'Pipeline Progress')}
+                (stagedApks.length > 0 ? stagedApks[0].split(/[\\/]/).pop() : 'Pipeline Progress')}
             </strong>
             <span
               className={`badge ${

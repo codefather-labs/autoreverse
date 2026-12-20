@@ -39,6 +39,7 @@ import {
   searchWorkspaceText,
 } from '../core/workspace/project-explorer';
 import { ProjectManager } from '../core/workspace/project-manager';
+import { extractCliArgs, runCli } from '../cli/index';
 import { IPC_CHANNELS } from './ipc-channels';
 
 let mainWindow: BrowserWindow | null = null;
@@ -492,6 +493,18 @@ async function createMainWindow(): Promise<void> {
 }
 
 app.whenReady().then(async () => {
+  const cliArgs = extractCliArgs(process.argv, { isPackaged: app.isPackaged });
+  if (cliArgs) {
+    try {
+      const code = await runCli(cliArgs);
+      app.exit(code);
+    } catch (err) {
+      console.error(err);
+      app.exit(1);
+    }
+    return;
+  }
+
   registerIpcHandlers();
   await createMainWindow();
 

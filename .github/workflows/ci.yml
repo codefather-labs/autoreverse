@@ -12,8 +12,12 @@ concurrency:
 
 jobs:
   verify:
-    name: Typecheck, Test & Build (Linux x64)
-    runs-on: ubuntu-latest
+    name: Typecheck, Test & Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

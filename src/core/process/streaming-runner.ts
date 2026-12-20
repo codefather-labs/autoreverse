@@ -1,5 +1,62 @@
 import { spawn } from 'node:child_process';
 
+export interface ResolvedSpawnSpec {
+  command: string;
+  args: string[];
+  windowsVerbatimArguments: boolean;
+}
+
+function quoteWindowsCmdToken(token: string): string {
+  if (/[\r\n\0]/.test(token)) {
+    throw new Error('Command argument contains forbidden control characters');
+  }
+  if (token.length === 0) return '""';
+  const needsQuotes = /[\s"&|<>^()%]/.test(token);
+  if (!needsQuotes) return token;
+  // Double backslashes that immediately precede a quote or end of token (Win32 CommandLineToArgvW rules)
+  const escaped = token
+    .replace(/(\\*)"/g, '$1$1\\"')
+    .replace(/(\\+)$/g, '$1$1');
+  return `"${escaped}"`;
+}
+
+/**
+ * Builds a single quoted command line for `cmd.exe /d /s /c` on Windows.
+ * Wraps the entire command line in outer quotes per `cmd /S` rules so both
+ * the executable path and arguments may safely contain spaces.
+ */
+export function buildWindowsCmdCommandLine(cmd: string, args: string[]): string {
+  const parts = [quoteWindowsCmdToken(cmd), ...args.map(quoteWindowsCmdToken)];
+  return `"${parts.join(' ')}"`;
+}
+
+/**
+ * Resolves the child_process spawn specification across Linux, macOS, and Windows.
+ * On Windows (Node 22+), `.bat` / `.cmd` scripts (such as Ghidra `analyzeHeadless.bat`
+ * and JADX `jadx.bat`) cannot be spawned directly without `EINVAL`, so they are routed
+ * safely through `cmd.exe /d /s /c` with `windowsVerbatimArguments: true`.
+ */
+export function resolveSpawnSpec(
+  cmd: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env
+): ResolvedSpawnSpec {
+  if (platform === 'win32' && /\.(bat|cmd)$/i.test(cmd.trim())) {
+    const comSpec = env.ComSpec || env.COMSPEC || 'cmd.exe';
+    return {
+      command: comSpec,
+      args: ['/d', '/s', '/c', buildWindowsCmdCommandLine(cmd, args)],
+      windowsVerbatimArguments: true,
+    };
+  }
+  return {
+    command: cmd,
+    args,
+    windowsVerbatimArguments: false,
+  };
+}
+
 export class CommandCancelledError extends Error {
   readonly cancelled = true;
 
@@ -41,11 +98,26 @@ function appendBounded(current: string, chunk: string, maxChars: number): string
 
 function killProcessTree(pid: number | undefined, sig: NodeJS.Signals): void {
   if (!pid) return;
-  try {
-    if (process.platform !== 'win32') {
-      process.kill(-pid, sig);
-      return;
+  if (process.platform === 'win32') {
+    try {
+      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      killer.unref?.();
+    } catch {
+      // Fallback to direct PID kill below
     }
+    try {
+      process.kill(pid);
+    } catch {
+      // Process already exited
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, sig);
+    return;
   } catch {
     // Fallback to direct PID kill below
   }
@@ -73,13 +145,16 @@ export async function runStreamingCommand(
   const mergedEnv: NodeJS.ProcessEnv = options.env
     ? { ...process.env, ...options.env }
     : process.env;
+  const spec = resolveSpawnSpec(cmd, args, process.platform, mergedEnv);
 
   return new Promise<StreamingCommandResult>((resolve, reject) => {
-    const child = spawn(cmd, args, {
+    const child = spawn(spec.command, spec.args, {
       cwd: options.cwd,
       env: mergedEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
+      windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
     });
 
     let stdoutTail = '';

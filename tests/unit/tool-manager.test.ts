@@ -18,12 +18,14 @@ afterEach(async () => {
 
 describe('ToolManager', () => {
   it('computes pinned managed paths under custom toolsDir', () => {
-    const manager = new ToolManager({ toolsDir: '/tmp/custom-tools' });
+    const customDir = path.join(os.tmpdir(), 'custom-tools');
+    const manager = new ToolManager({ toolsDir: customDir });
+    const jadxBin = process.platform === 'win32' ? 'jadx.bat' : 'jadx';
     expect(manager.getManagedJadxBinPath()).toBe(
-      `/tmp/custom-tools/jadx-${PINNED_TOOLS.jadx.version}/bin/jadx`
+      path.join(customDir, `jadx-${PINNED_TOOLS.jadx.version}`, 'bin', jadxBin)
     );
     expect(manager.getManagedApktoolJarPath()).toBe(
-      `/tmp/custom-tools/apktool/apktool_${PINNED_TOOLS.apktool.version}.jar`
+      path.join(customDir, 'apktool', `apktool_${PINNED_TOOLS.apktool.version}.jar`)
     );
   });
 

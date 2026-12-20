@@ -19,7 +19,7 @@
 
 ---
 
-**AutoReverse** is an open-source Linux desktop application (**Electron 36 + React 19 + TypeScript + Monaco Editor**) and CLI suite that reconstructs **Android `.apk`** and **desktop binaries/bundles** (**Linux ELF/`.deb`/`.AppImage`**, **Windows PE32/PE32+/`.NET`**, **macOS `.app`/Mach-O/Universal Fat/`.dylib`**, and **Electron `.asar`**) into clean, browsable, deobfuscated source projects.
+**AutoReverse** is an open-source cross-platform desktop application (**Linux & Windows**, macOS-ready — **Electron 36 + React 19 + TypeScript + Monaco Editor**) and standalone CLI suite that reconstructs **Android `.apk`** and **desktop binaries/bundles** (**Linux ELF/`.deb`/`.AppImage`**, **Windows PE32/PE32+/`.NET`**, **macOS `.app`/Mach-O/Universal Fat/`.dylib`**, and **Electron `.asar`**) into clean, browsable, deobfuscated source projects.
 
 - **100% Deterministic Core (AI OFF by default):** Zero cloud lock-in, zero required LLM API keys. Every reverse and deterministic deobfuscation run is reproducible locally.
 - **Full Desktop & Mobile Coverage:**
@@ -94,12 +94,22 @@ Full APK file-by-file report: [docs/benchmark-report.md](docs/benchmark-report.m
 
 ---
 
-## Installation (Linux x86_64)
+## Installation (Linux & Windows x64)
 
-### Option A — Prebuilt Linux Packages ([GitHub Releases](https://github.com/codefather-labs/autoreverse/releases))
+### Option A — Prebuilt Releases ([GitHub Releases](https://github.com/codefather-labs/autoreverse/releases))
 
-Every tagged release (`v*.*.*`) automatically builds and publishes verified Linux packages (`SHA256SUMS.txt` included):
+Every tagged release (`v*.*.*`) automatically builds and publishes verified multi-OS packages with a unified `SHA256SUMS.txt` (macOS builds planned next):
 
+#### Windows (x64)
+- **NSIS Installer (`AutoReverse-Setup-*-x64.exe`):** Standard desktop installer with Start Menu & Desktop shortcuts plus bundled standalone CLI (`autoreverse-cli.cmd`).
+- **Portable Archive (`AutoReverse-*-win-x64.zip`):** Unzip anywhere and run `AutoReverse.exe` (GUI) or `autoreverse-cli.cmd` (CLI — uses bundled Node 22 + `node:sqlite`, zero external Node.js needed):
+  ```powershell
+  .\autoreverse-cli.cmd tools --json
+  .\autoreverse-cli.cmd reverse C:\path\to\program.exe -o C:\path\to\output
+  .\autoreverse-cli.cmd symbols C:\path\to\output --query win_service --kind fn
+  ```
+
+#### Linux (x86_64)
 - **AppImage (portable, zero install):**
   ```bash
   chmod +x AutoReverse-*.AppImage
@@ -112,9 +122,10 @@ Every tagged release (`v*.*.*`) automatically builds and publishes verified Linu
 - **Tarball (`.tar.gz`):**
   ```bash
   tar -xzf autoreverse-*.tar.gz
+  ./autoreverse-cli.sh tools --json
   ```
 
-> **Runtime requirements:** Java 17+ (`java`) for Android JADX & Apktool (downloaded automatically on first APK run into `~/.local/share/autoreverse/tools/`). Optional: **Ghidra 12+** for native ELF/PE/Mach-O/`.so` C decompilation, **`ilspycmd`** for `.NET` C# recovery, **Android SDK Build-Tools** for 1-click APK rebuilds, and **Ollama** for optional AI renaming.
+> **Runtime requirements:** Java 17+ (`java`) for Android JADX & Apktool (auto-downloaded on first APK run into `%LOCALAPPDATA%\AutoReverse\tools` on Windows, `~/Library/Application Support/AutoReverse/tools` on macOS, or `~/.local/share/autoreverse/tools` on Linux). Optional: **Ghidra 12+** (`analyzeHeadless` / `analyzeHeadless.bat`, auto-detected in `~`, `C:\`, `C:\Program Files`, `/Applications`, `/opt`) for native ELF/PE/Mach-O/`.so` C decompilation, **`ilspycmd`** for `.NET` C# recovery, **Android SDK Build-Tools** for 1-click APK rebuilds, and **Ollama** for optional AI renaming.
 
 ### Option B — Build from Source
 

@@ -264,7 +264,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <tbody>
                   {desktopReport.nativeResults.map((nr) => {
                     const relC = nr.decompiledCPath
-                      ? `src/native/${nr.decompiledCPath.split('/').pop()}`
+                      ? `src/native/${nr.decompiledCPath.split(/[\\/]/).pop()}`
                       : undefined;
                     return (
                       <tr key={nr.binary.filePath}>
@@ -280,7 +280,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               style={{ padding: '3px 8px', fontSize: 11 }}
                               onClick={() => onOpenFile(relC)}
                             >
-                              Open {relC.split('/').pop()}
+                              Open {relC.split(/[\\/]/).pop()}
                             </button>
                           ) : (
                             <span className="badge badge-warn">{nr.error ? 'Warning' : 'Metadata only'}</span>

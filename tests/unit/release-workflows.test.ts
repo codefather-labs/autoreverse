@@ -41,6 +41,8 @@ describe('CI & tag-triggered Linux Release workflow contract', () => {
       'utf8'
     );
 
+    expect(ciYml).toContain('ubuntu-latest');
+    expect(ciYml).toContain('windows-latest');
     expect(ciYml).toContain('node-version: "22"');
     expect(ciYml).toContain('npm run typecheck');
     expect(ciYml).toContain('npm test');
@@ -50,6 +52,9 @@ describe('CI & tag-triggered Linux Release workflow contract', () => {
     expect(releaseYml).toContain('contents: write');
     expect(releaseYml).toContain('node-version: "22"');
     expect(releaseYml).toContain('npm run package:linux');
+    expect(releaseYml).toContain('npm run package:win');
+    expect(releaseYml).toContain('windows-latest');
+    expect(releaseYml).toContain('autoreverse-cli.cmd');
     expect(releaseYml).toContain('SHA256SUMS.txt');
     expect(releaseYml).toContain('softprops/action-gh-release@v2');
   });

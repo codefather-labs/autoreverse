@@ -202,7 +202,7 @@ async function computeDirectoryFingerprint(dirPath: string): Promise<{ sha256: s
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const full = path.join(current, entry.name);
-      const rel = path.relative(dirPath, full);
+      const rel = path.relative(dirPath, full).replace(/\\/g, '/');
       count += 1;
       if (entry.isDirectory()) {
         hash.update(`d:${rel}\n`);

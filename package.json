@@ -1,6 +1,6 @@
 {
   "name": "autoreverse",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Deterministic multi-platform reverse-engineering studio for Android APK, Linux, Windows, macOS, and Electron applications",
   "author": "Vladislav Benkovskiy <vladyslav@codefather.dev>",
   "license": "MIT",
@@ -18,6 +18,8 @@
     "build:electron": "tsc -p tsconfig.electron.json && node -e \"const fs=require('fs');fs.mkdirSync('dist-electron',{recursive:true});fs.writeFileSync('dist-electron/package.json',JSON.stringify({type:'commonjs'}))\"",
     "build": "npm run build:renderer && npm run build:electron",
     "package:linux": "npm run build && electron-builder --linux AppImage deb tar.gz --x64 --publish never",
+    "package:win": "npm run build && electron-builder --win nsis zip --x64 --publish never",
+    "package:mac": "npm run build && electron-builder --mac dmg zip --arm64 --x64 --publish never",
     "start": "npm run build && electron .",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -27,7 +29,8 @@
     "verify:desktop-corpus": "tsx scripts/verify-desktop-corpus.ts",
     "benchmark": "tsx src/cli/index.ts benchmark",
     "reverse": "tsx src/cli/index.ts reverse",
-    "symbols": "tsx src/cli/index.ts symbols"
+    "symbols": "tsx src/cli/index.ts symbols",
+    "tools": "tsx src/cli/index.ts tools"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
@@ -105,6 +108,12 @@
       "category": "Development",
       "synopsis": "Deterministic Multi-Platform Reverse-Engineering Studio (Android, Linux, Windows, macOS, Electron)",
       "maintainer": "Vladislav Benkovskiy <vladyslav@codefather.dev>",
+      "extraFiles": [
+        {
+          "from": "scripts/unix/autoreverse-cli.sh",
+          "to": "autoreverse-cli.sh"
+        }
+      ],
       "target": [
         {
           "target": "AppImage",
@@ -121,6 +130,60 @@
         {
           "target": "tar.gz",
           "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "win": {
+      "icon": "assets/autoreverse-icon.ico",
+      "artifactName": "AutoReverse-${version}-win-${arch}.${ext}",
+      "extraFiles": [
+        {
+          "from": "scripts/win/autoreverse-cli.cmd",
+          "to": "autoreverse-cli.cmd"
+        }
+      ],
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AutoReverse",
+      "artifactName": "AutoReverse-Setup-${version}-${arch}.${ext}"
+    },
+    "mac": {
+      "icon": "assets/autoreverse-icon.png",
+      "category": "public.app-category.developer-tools",
+      "artifactName": "AutoReverse-${version}-mac-${arch}.${ext}",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
             "x64"
           ]
         }

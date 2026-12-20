@@ -4,6 +4,21 @@ All notable changes to **AutoReverse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-20
+
+### Added
+- **Native Cross-OS Runtime (Windows, macOS & Linux):**
+  - Hardened `src/core/process/streaming-runner.ts` to execute Windows `.bat`/`.cmd` scripts (`analyzeHeadless.bat`, `jadx.bat`) safely through `cmd.exe /d /s /c` with Win32 quoting (`windowsVerbatimArguments: true`) and clean process-tree cancellation via `taskkill /PID <pid> /T /F`.
+  - Upgraded `src/core/tools/tool-manager.ts` with OS-native tool directories (`%LOCALAPPDATA%\AutoReverse\tools`, `~/Library/Application Support/AutoReverse/tools`, `~/.local/share/autoreverse/tools`), Windows `PATHEXT` resolution, cross-OS version probing, and automatic discovery of Windows/macOS/Linux Ghidra (`analyzeHeadless.bat` / `analyzeHeadless`), `jadx.bat`, `ilspycmd.exe`, and Android SDK build-tools.
+  - Normalized Windows path separators across renderer components (`InspectorPanel`, `ProjectsManager`, `App`), `inspector.ts`, and `reconstructor.ts`, plus `AUTOREVERSE_RESOURCES_PATH` support in `tree-sitter-loader.ts` and `ghidra-runner.ts`.
+- **Standalone Packaged GUI + CLI Binaries & Windows Icon:**
+  - Bundled `dist-electron/cli/index.js` inside `app.asar` with headless CLI dispatch in `src/electron/main.ts` and standalone zero-Node CLI wrappers (`autoreverse-cli.cmd` for Windows, `autoreverse-cli.sh` for Linux/macOS) running directly via Electron's embedded Node 22 + `node:sqlite`.
+  - Added `tools [--json]`, `--version`, `-o`/`--out`, `--no-ghidra`, and `--log-file` CLI options.
+  - Added 6-resolution Windows icon (`assets/autoreverse-icon.ico`) and multi-OS `electron-builder` targets (`package:win` NSIS + ZIP x64, `package:linux` AppImage/deb/tar.gz, and `package:mac` DMG/ZIP scaffold).
+- **Multi-OS GitHub Actions CI & Tag Release Matrix:**
+  - Upgraded `.github/workflows/ci.yml` to verify `ubuntu-latest` and `windows-latest` on Node 22.
+  - Upgraded `.github/workflows/release.yml` to build and smoke-test Linux x64 and Windows x64 packages in parallel, generating a unified `SHA256SUMS.txt` on every `v*.*.*` GitHub Release (structured for macOS next).
+
 ## [0.3.0] - 2026-12-20
 
 ### Added
