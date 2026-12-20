@@ -13,6 +13,7 @@ describe('CI & tag-triggered Tri-OS Release workflow contract', () => {
       build?: {
         appId?: string;
         productName?: string;
+        afterPack?: string;
         extraResources?: Array<{ from: string; to: string }>;
         linux?: {
           icon?: string;
@@ -32,6 +33,7 @@ describe('CI & tag-triggered Tri-OS Release workflow contract', () => {
     expect(pkg.scripts?.['package:mac']).toContain('electron-builder');
     expect(pkg.build?.appId).toBe('dev.codefather.autoreverse');
     expect(pkg.build?.productName).toBe('AutoReverse');
+    expect(pkg.build?.afterPack).toBe('scripts/mac/after-pack.cjs');
     expect(pkg.build?.linux?.icon).toBe('assets/autoreverse-icon.png');
     expect(pkg.build?.mac?.icon).toBe('assets/autoreverse-icon.icns');
     expect(
@@ -73,6 +75,7 @@ describe('CI & tag-triggered Tri-OS Release workflow contract', () => {
     expect(releaseYml).toContain('release-macos');
     expect(releaseYml).toContain('autoreverse-cli.cmd');
     expect(releaseYml).toContain('AutoReverse.app/Contents/Resources/autoreverse-cli.sh');
+    expect(releaseYml).toContain('codesign --verify --deep --strict');
     expect(releaseYml).toContain('release-assets/*.dmg');
     expect(releaseYml).toContain('SHA256SUMS.txt');
     expect(releaseYml).toContain('softprops/action-gh-release@v2');

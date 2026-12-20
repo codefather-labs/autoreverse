@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -110,13 +111,20 @@ describe('standalone packaged CLI + GUI dispatch and multi-OS packaging config',
       version?: string;
       scripts?: Record<string, string>;
       build?: {
+        afterPack?: string;
         win?: { icon?: string; target?: Array<{ target: string }> };
         mac?: { icon?: string; target?: Array<{ target: string }> };
         nsis?: { oneClick?: boolean };
       };
     };
 
-    expect(pkg.version).toBe('0.5.0');
+    expect(pkg.version).toBe('0.5.1');
+    expect(pkg.build?.afterPack).toBe('scripts/mac/after-pack.cjs');
+    const req = createRequire(import.meta.url);
+    const afterPackFn = req('../scripts/mac/after-pack.cjs') as (ctx: {
+      electronPlatformName: string;
+    }) => Promise<void>;
+    await expect(afterPackFn({ electronPlatformName: 'linux' })).resolves.toBeUndefined();
     expect(pkg.scripts?.['package:win']).toContain('--win');
     expect(pkg.scripts?.['package:mac']).toContain('--mac');
     expect(pkg.build?.win?.icon).toBe('assets/autoreverse-icon.ico');

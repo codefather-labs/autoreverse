@@ -4,6 +4,13 @@ All notable changes to **AutoReverse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-21
+
+### Fixed
+- **macOS Ad-Hoc Code Signature Seal (`scripts/mac/after-pack.cjs`):**
+  - Added an `electron-builder` `afterPack` hook that sets executable permissions on `AutoReverse.app/Contents/Resources/autoreverse-cli.sh`, clears stray extended attributes, ad-hoc signs the full macOS `.app` bundle (`codesign --force --deep --sign -`), and strictly enforces `codesign --verify --deep --strict --verbose=2` before `.dmg`/`.zip` packaging (fixing the broken upstream Electron `CodeResources` seal that triggered macOS Sequoia's *"damaged and can't be opened"* dialog).
+  - Added `codesign --verify --deep --strict --verbose=2` verification on both `arm64` and `x64` macOS bundles inside `.github/workflows/release.yml`.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added

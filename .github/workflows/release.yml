@@ -128,8 +128,10 @@ jobs:
       - name: Build & package macOS artifacts (DMG + ZIP for arm64 & x64)
         run: npm run package:mac
 
-      - name: Smoke-test packaged standalone macOS CLI (arm64)
+      - name: Smoke-test packaged standalone macOS CLI & verify code signatures
         run: |
+          codesign --verify --deep --strict --verbose=2 release/mac-arm64/AutoReverse.app
+          codesign --verify --deep --strict --verbose=2 release/mac/AutoReverse.app
           chmod +x release/mac-arm64/AutoReverse.app/Contents/Resources/autoreverse-cli.sh
           ./release/mac-arm64/AutoReverse.app/Contents/Resources/autoreverse-cli.sh --version
           ./release/mac-arm64/AutoReverse.app/Contents/Resources/autoreverse-cli.sh tools --json

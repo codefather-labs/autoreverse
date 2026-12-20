@@ -146,9 +146,9 @@ Every tagged release (`v*.*.*`) publishes verified packages for **macOS, Windows
 
 ### macOS (`arm64` Apple Silicon & `x64` Intel)
 - **DMG (`AutoReverse-*-mac-arm64.dmg` / `AutoReverse-*-mac-x64.dmg`)** or **ZIP (`AutoReverse-*-mac-*.zip`)**
-- Drag `AutoReverse.app` to `/Applications`. Because open-source builds are not Apple Developer ID notarized, clear Gatekeeper quarantine once after downloading:
+- Drag `AutoReverse.app` to `/Applications`. Open-source macOS builds ship with a valid sealed ad-hoc signature (`codesign --verify --deep --strict`), but are not Apple Developer ID notarized; clear browser quarantine once after downloading:
   ```bash
-  xattr -cr /Applications/AutoReverse.app && codesign --force --deep --sign - /Applications/AutoReverse.app
+  xattr -cr /Applications/AutoReverse.app
   ```
 - **Standalone CLI:**
   ```bash
