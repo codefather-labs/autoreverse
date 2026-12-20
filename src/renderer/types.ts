@@ -1,6 +1,8 @@
 import type { AiDeobfApplyResult, AiDeobfConfig, AiDeobfPreview, ObfuscatedFileCandidate } from '../core/ai/deobfuscator.js';
 import type { ApkInspectionReport } from '../core/apk/inspector.js';
 import type { CorpusBenchmarkReport, ProjectFidelityReport } from '../core/benchmark/fidelity.js';
+import type { DesktopPipelineReport } from '../core/desktop/desktop-pipeline.js';
+import type { DesktopInspectionReport } from '../core/desktop/inspector.js';
 import type { NativePipelineResult } from '../core/native/ghidra-runner.js';
 import type { PipelineProgressEvent, ReversePipelineResult } from '../core/pipeline/orchestrator.js';
 import type { KotlinClassMetadata, ManifestSummary } from '../core/pipeline/reconstructor.js';
@@ -29,6 +31,7 @@ export interface WorkspaceMetadataBundle {
     generatedFilesRemoved: string[];
   };
   nativeReport?: NativePipelineResult;
+  desktopReport?: DesktopPipelineReport;
 }
 
 export interface AutoReverseBridge {
@@ -38,9 +41,12 @@ export interface AutoReverseBridge {
   installManagedTools: () => Promise<ToolEnvironmentReport>;
   pickApkFile: () => Promise<string | null>;
   pickApkFiles: () => Promise<string[]>;
+  pickTargets: () => Promise<string[]>;
+  pickAppFolder: () => Promise<string[]>;
   pickFolder: (title?: string) => Promise<string | null>;
   pickSaveZip: (defaultName?: string) => Promise<string | null>;
   inspectApk: (apkPath: string) => Promise<ApkInspectionReport>;
+  inspectDesktopTarget: (targetPath: string) => Promise<DesktopInspectionReport>;
   runPipeline: (params: {
     apkPath: string;
     outputDir?: string;

@@ -61,6 +61,7 @@ export interface ToolEnvironmentReport {
   nm: ToolStatus;
   objdump: ToolStatus;
   gcc: ToolStatus;
+  ilspycmd: ToolStatus;
   ollama: OllamaStatus;
 }
 
@@ -347,6 +348,36 @@ export class ToolManager {
     return { name: 'ghidra', available: false, source: 'missing' };
   }
 
+  async detectIlspy(): Promise<ToolStatus> {
+    const candidates: Array<{ path: string; source: 'env' | 'system' | 'managed' }> = [];
+    if (process.env.ILSPYCMD_PATH) {
+      candidates.push({ path: process.env.ILSPYCMD_PATH, source: 'env' });
+    }
+    const sysPath = await whichBinary('ilspycmd');
+    if (sysPath) {
+      candidates.push({ path: sysPath, source: 'system' });
+    }
+    candidates.push(
+      { path: path.join(os.homedir(), '.dotnet', 'tools', 'ilspycmd'), source: 'system' },
+      { path: path.join(this.toolsDir, 'ilspycmd', 'ilspycmd'), source: 'managed' }
+    );
+
+    for (const candidate of candidates) {
+      if (fsSync.existsSync(candidate.path)) {
+        const version = await runVersionProbe(candidate.path, ['--version']);
+        return {
+          name: 'ilspycmd',
+          available: true,
+          path: candidate.path,
+          version: version || 'ilspycmd',
+          source: candidate.source,
+        };
+      }
+    }
+
+    return { name: 'ilspycmd', available: false, source: 'missing' };
+  }
+
   async detectOllama(): Promise<OllamaStatus> {
     const binStatus = await this.detectBinary('ollama', ['--version']);
     let running = false;
@@ -390,6 +421,7 @@ export class ToolManager {
       nm,
       objdump,
       gcc,
+      ilspycmd,
       ollama,
     ] = await Promise.all([
       this.detectBinary('java', ['-version']),
@@ -403,6 +435,7 @@ export class ToolManager {
       this.detectBinary('nm', ['--version']),
       this.detectBinary('objdump', ['--version']),
       this.detectBinary('gcc', ['--version']),
+      this.detectIlspy(),
       this.detectOllama(),
     ]);
 
@@ -419,6 +452,7 @@ export class ToolManager {
       nm,
       objdump,
       gcc,
+      ilspycmd,
       ollama,
     };
   }

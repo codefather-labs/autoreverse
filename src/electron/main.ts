@@ -19,6 +19,7 @@ import {
   runCorpusBenchmark,
 } from '../core/benchmark/fidelity';
 import { emitPipelineCallback } from '../core/debug/callback-client';
+import { inspectDesktopTarget } from '../core/desktop/inspector';
 import { AutoReversePipeline } from '../core/pipeline/orchestrator';
 import { ToolManager } from '../core/tools/tool-manager';
 import {
@@ -89,6 +90,29 @@ function registerIpcHandlers(): void {
     return res.canceled ? [] : res.filePaths;
   });
 
+  ipcMain.handle(IPC_CHANNELS.DIALOG_PICK_TARGETS, async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Select Reverse-Engineering Target(s) — APK, Windows, macOS, Linux, Electron',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        {
+          name: 'All Reverse Targets (APK, PE, Mach-O, ELF, ASAR, Bundles)',
+          extensions: ['apk', 'exe', 'dll', 'so', 'dylib', 'asar', 'deb', 'AppImage', 'zip'],
+        },
+        { name: 'All Files (including extensionless ELF / Mach-O)', extensions: ['*'] },
+      ],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.DIALOG_PICK_APP_FOLDER, async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Select macOS .app Bundle or Desktop Application Folder',
+      properties: ['openDirectory', 'multiSelections'],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+
   ipcMain.handle(IPC_CHANNELS.DIALOG_PICK_FOLDER, async (_event, title?: string) => {
     const res = await dialog.showOpenDialog({
       title: title || 'Select Directory',
@@ -109,6 +133,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.APK_INSPECT, async (_event, apkPath: string) => {
     const sdk = await toolManager.detectAndroidSdk();
     return inspectApk(apkPath, { aapt2Path: sdk.aapt2Path });
+  });
+
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_INSPECT, async (_event, targetPath: string) => {
+    return inspectDesktopTarget(targetPath);
   });
 
   ipcMain.handle(
@@ -362,7 +390,7 @@ async function createMainWindow(): Promise<void> {
     minWidth: 1080,
     minHeight: 700,
     backgroundColor: '#0b0f17',
-    title: 'AutoReverse — Linux APK Reverse-Engineering Studio',
+    title: 'AutoReverse — Multi-Platform Reverse-Engineering Studio',
     ...(fsSync.existsSync(iconPath) ? { icon: iconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -390,6 +418,7 @@ async function createMainWindow(): Promise<void> {
 
   // Optional live smoke verification capture (strictly env-gated, never active during normal use)
   const smokeScreenshotPath = process.env.AUTOREVERSE_SMOKE_SCREENSHOT;
+  const smokeCallbackLabel = process.env.AUTOREVERSE_SMOKE_CALLBACK_LABEL || 'ui:smoke_ready';
   if (smokeScreenshotPath) {
     setTimeout(async () => {
       try {
@@ -397,8 +426,8 @@ async function createMainWindow(): Promise<void> {
         const image = await mainWindow.webContents.capturePage();
         await fs.mkdir(path.dirname(smokeScreenshotPath), { recursive: true });
         await fs.writeFile(smokeScreenshotPath, image.toPNG());
-        await emitPipelineCallback('ui:smoke_ready', {
-          stage: 'ui_smoke_ready',
+        await emitPipelineCallback(smokeCallbackLabel, {
+          stage: smokeCallbackLabel.replace(/[:]/g, '_'),
           screenshotPath: smokeScreenshotPath,
           consoleErrorCount: consoleErrors.length,
           title: mainWindow.getTitle(),

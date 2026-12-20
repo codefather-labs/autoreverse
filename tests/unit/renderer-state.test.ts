@@ -6,6 +6,7 @@ import {
   buildWorkspaceTree,
   categorizeWorkspaceFile,
   detectEditorLanguage,
+  loadWorkspaceMetadata,
   readWorkspaceFile,
   searchWorkspaceText,
 } from '../../src/core/workspace/project-explorer.js';
@@ -34,6 +35,10 @@ describe('Workspace explorer & renderer data unit tests', () => {
     expect(detectEditorLanguage('libnativecalc.c')).toBe('c');
     expect(detectEditorLanguage('activity_main.xml')).toBe('xml');
     expect(detectEditorLanguage('app/build.gradle')).toBe('groovy');
+    expect(detectEditorLanguage('src/electron/main.js')).toBe('javascript');
+    expect(detectEditorLanguage('src/electron/preload.ts')).toBe('typescript');
+    expect(detectEditorLanguage('src/dotnet/Program.cs')).toBe('csharp');
+    expect(detectEditorLanguage('metadata/Info.plist')).toBe('xml');
   });
 
   it('builds workspace tree, searches text, reads files safely, and blocks path traversal', async () => {
@@ -67,5 +72,13 @@ describe('Workspace explorer & renderer data unit tests', () => {
       'app/src/main/cpp/libcalc.c',
       'app/src/main/java/com/demo/Calc.java',
     ]);
+
+    // Verify loadWorkspaceMetadata exposes desktopReport when present
+    await fs.writeFile(
+      path.join(dir, '.autoreverse/desktop-report.json'),
+      JSON.stringify({ platform: 'windows', format: 'pe-exe', displayName: 'demo.exe' })
+    );
+    const meta = await loadWorkspaceMetadata(dir);
+    expect((meta.desktopReport as { platform: string })?.platform).toBe('windows');
   });
 });

@@ -238,10 +238,12 @@ export async function searchWorkspaceText(
 export async function loadWorkspaceMetadata(rootDir: string): Promise<{
   manifestSummary?: unknown;
   nativeReport?: unknown;
+  desktopReport?: unknown;
 }> {
   const metaDir = path.join(path.resolve(rootDir), '.autoreverse');
   let manifestSummary: unknown;
   let nativeReport: unknown;
+  let desktopReport: unknown;
 
   const manifestJson = path.join(metaDir, 'manifest-summary.json');
   if (fsSync.existsSync(manifestJson)) {
@@ -251,6 +253,10 @@ export async function loadWorkspaceMetadata(rootDir: string): Promise<{
   if (fsSync.existsSync(nativeJson)) {
     nativeReport = JSON.parse(await fs.readFile(nativeJson, 'utf8'));
   }
+  const desktopJson = path.join(metaDir, 'desktop-report.json');
+  if (fsSync.existsSync(desktopJson)) {
+    desktopReport = JSON.parse(await fs.readFile(desktopJson, 'utf8'));
+  }
 
-  return { manifestSummary, nativeReport };
+  return { manifestSummary, nativeReport, desktopReport };
 }

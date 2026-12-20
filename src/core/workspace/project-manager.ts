@@ -7,10 +7,22 @@ import AdmZip from 'adm-zip';
 import {
   buildAndroidApk,
   collectFilesRecursive,
+  defaultCommandRunner,
   type BuildApkOptions,
   type BuildApkResult,
+  type CommandRunner,
 } from '../benchmark/apk-builder.js';
+import {
+  applyAiDeobfuscationPreview,
+  planAiDeobfuscation,
+} from '../ai/deobfuscator.js';
 import { emitPipelineCallback } from '../debug/callback-client.js';
+import {
+  runDesktopReversePipeline,
+  type DesktopPipelineOptions,
+  type DesktopPipelineReport,
+} from '../desktop/desktop-pipeline.js';
+import type { TargetFormat, TargetPlatform } from '../desktop/inspector.js';
 import type { NativePipelineResult } from '../native/ghidra-runner.js';
 import {
   AutoReversePipeline,
@@ -43,6 +55,9 @@ export interface ManagedProjectRecord {
   outputDir: string;
   status: ManagedProjectStatus;
   error?: string;
+  targetPlatform?: TargetPlatform;
+  targetFormat?: TargetFormat;
+  sourceFilesCount?: number;
   javaFilesCount: number;
   resourceFilesCount: number;
   nativeLibsCount: number;
@@ -117,7 +132,9 @@ export interface ProjectManagerOptions {
   projectsRootDir?: string;
   callbackUrl?: string;
   pipelineRunner?: (opts: ReversePipelineOptions) => Promise<ReversePipelineResult>;
+  desktopPipelineRunner?: (opts: DesktopPipelineOptions) => Promise<DesktopPipelineReport>;
   apkBuilder?: (opts: BuildApkOptions) => Promise<BuildApkResult>;
+  commandRunner?: CommandRunner;
   ensureTools?: () => Promise<void>;
 }
 
@@ -138,10 +155,22 @@ export function getDefaultProjectsRootDir(): string {
 function sanitizeSlug(name: string): string {
   return (
     name
-      .replace(/\.apk$/i, '')
+      .replace(/\.(apk|exe|dll|so|dylib|asar|deb|appimage|app|zip)$/i, '')
       .replace(/[^A-Za-z0-9._-]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'apk-project'
+      .replace(/^-+|-+$/g, '') || 'project'
   );
+}
+
+export function isAndroidApkPath(targetPath: string): boolean {
+  return targetPath.trim().toLowerCase().endsWith('.apk');
+}
+
+function mapDesktopStageToPipelineStage(stage: string): PipelineStageName {
+  if (stage === 'inspect' || stage === 'unpack') return 'inspect';
+  if (stage === 'decompile') return 'decompile';
+  if (stage === 'deobf' || stage === 'reconstruct') return 'reconstruct';
+  if (stage === 'done') return 'done';
+  return 'decompile';
 }
 
 export class ProjectManager {
@@ -151,7 +180,9 @@ export class ProjectManager {
   private readonly db: AutoReverseDb;
   private readonly callbackUrl?: string;
   private readonly pipelineRunner: (opts: ReversePipelineOptions) => Promise<ReversePipelineResult>;
+  private readonly desktopPipelineRunner: (opts: DesktopPipelineOptions) => Promise<DesktopPipelineReport>;
   private readonly apkBuilder: (opts: BuildApkOptions) => Promise<BuildApkResult>;
+  private readonly commandRunner: CommandRunner;
   private readonly ensureTools: () => Promise<void>;
   private activeAbortController: AbortController | null = null;
   private migrated = false;
@@ -173,7 +204,9 @@ export class ProjectManager {
     this.callbackUrl = options.callbackUrl;
     const defaultPipeline = new AutoReversePipeline();
     this.pipelineRunner = options.pipelineRunner ?? ((opts) => defaultPipeline.run(opts));
+    this.desktopPipelineRunner = options.desktopPipelineRunner ?? runDesktopReversePipeline;
     this.apkBuilder = options.apkBuilder ?? buildAndroidApk;
+    this.commandRunner = options.commandRunner ?? defaultCommandRunner;
     this.ensureTools =
       options.ensureTools ??
       (async () => {
@@ -293,21 +326,46 @@ export class ProjectManager {
     )?.manifestSummary;
     const nativeObj = meta.nativeReport as NativePipelineResult | undefined;
 
+    let desktopReport: DesktopPipelineReport | undefined;
+    const desktopReportPath = path.join(resolvedDir, '.autoreverse', 'desktop-report.json');
+    if (fsSync.existsSync(desktopReportPath)) {
+      try {
+        desktopReport = JSON.parse(await fs.readFile(desktopReportPath, 'utf8')) as DesktopPipelineReport;
+      } catch {
+        // Ignore malformed desktop report
+      }
+    }
+
     const javaDir = path.join(resolvedDir, 'app', 'src', 'main', 'java');
     const resDir = path.join(resolvedDir, 'app', 'src', 'main', 'res');
     const javaFilesCount = (await collectFilesRecursive(javaDir, '.java')).length;
     const resourceFilesCount = (await collectFilesRecursive(resDir)).length;
-    const nativeLibsCount = nativeObj?.libraries?.length ?? 0;
+    const nativeLibsCount = desktopReport
+      ? desktopReport.nativeResults.length
+      : (nativeObj?.libraries?.length ?? 0);
 
     const now = new Date().toISOString();
     const record: ManagedProjectRecord = {
       id: existing?.id ?? randomUUID(),
-      name: extra.name ?? existing?.name ?? path.basename(resolvedDir),
-      packageName: manifestObj?.packageName ?? existing?.packageName ?? 'unknown.package',
-      versionName: manifestObj?.versionName ?? existing?.versionName ?? '1.0.0',
-      apkPath: extra.apkPath ?? existing?.apkPath ?? '',
+      name: extra.name ?? existing?.name ?? desktopReport?.displayName ?? path.basename(resolvedDir),
+      packageName:
+        manifestObj?.packageName ??
+        desktopReport?.inspection?.macosApp?.plist?.bundleIdentifier ??
+        desktopReport?.displayName ??
+        existing?.packageName ??
+        'unknown.package',
+      versionName:
+        manifestObj?.versionName ??
+        desktopReport?.inspection?.macosApp?.plist?.shortVersion ??
+        desktopReport?.inspection?.asar?.packageJson?.version ??
+        existing?.versionName ??
+        '1.0.0',
+      apkPath: extra.apkPath ?? desktopReport?.targetPath ?? existing?.apkPath ?? '',
       outputDir: resolvedDir,
       status: 'ready',
+      targetPlatform: desktopReport?.platform ?? existing?.targetPlatform ?? 'android',
+      targetFormat: desktopReport?.format ?? existing?.targetFormat ?? 'apk',
+      sourceFilesCount: desktopReport?.sourceFilesCount ?? existing?.sourceFilesCount ?? javaFilesCount,
       javaFilesCount,
       resourceFilesCount,
       nativeLibsCount,
@@ -419,7 +477,8 @@ export class ProjectManager {
     const finalProjects: ManagedProjectRecord[] = [];
 
     try {
-      if (items.length > 0 && !controller.signal.aborted) {
+      const hasAndroidTargets = items.some((i) => isAndroidApkPath(i.apkPath));
+      if (hasAndroidTargets && !controller.signal.aborted) {
         await this.ensureTools();
       }
 
@@ -455,56 +514,166 @@ export class ProjectManager {
         });
         emitSnapshot(item.jobId);
 
-        const aiConfig = options.ai?.enabled
+        const aiConfig: NonNullable<ReversePipelineOptions['ai']> = options.ai?.enabled
           ? { ...options.ai, autoApply: options.ai.autoApply !== false }
           : { enabled: false };
 
         try {
-          const result = await this.pipelineRunner({
-            apkPath: item.apkPath,
-            outputDir: item.outputDir,
-            includeSmali: options.includeSmali,
-            jadxDeobf: options.jadxDeobf,
-            enableNativeDecompile: options.enableNativeDecompile !== false,
-            maxGhidraLibs: options.maxGhidraLibs,
-            ai: aiConfig,
-            signal: controller.signal,
-            callbackUrl: options.callbackUrl ?? this.callbackUrl,
-            onProgress: (ev) => {
-              item.percent = ev.percent;
-              item.stage = ev.stage;
-              item.elapsedMs = ev.elapsedMs;
-              item.detail = ev.detail ?? ev.message;
-              item.stageMessage = `${ev.stage}: ${ev.message}`;
-              options.onProgress?.(item.projectId, ev);
-              emitSnapshot(item.jobId);
-            },
-            onLog: (line) => {
-              this.db.appendLog(item.projectId, item.stage ?? 'pipeline', line);
-              options.onLog?.(line);
-            },
-          });
+          if (isAndroidApkPath(item.apkPath)) {
+            const result = await this.pipelineRunner({
+              apkPath: item.apkPath,
+              outputDir: item.outputDir,
+              includeSmali: options.includeSmali,
+              jadxDeobf: options.jadxDeobf,
+              enableNativeDecompile: options.enableNativeDecompile !== false,
+              maxGhidraLibs: options.maxGhidraLibs,
+              ai: aiConfig,
+              signal: controller.signal,
+              callbackUrl: options.callbackUrl ?? this.callbackUrl,
+              onProgress: (ev) => {
+                item.percent = ev.percent;
+                item.stage = ev.stage;
+                item.elapsedMs = ev.elapsedMs;
+                item.detail = ev.detail ?? ev.message;
+                item.stageMessage = `${ev.stage}: ${ev.message}`;
+                options.onProgress?.(item.projectId, ev);
+                emitSnapshot(item.jobId);
+              },
+              onLog: (line) => {
+                this.db.appendLog(item.projectId, item.stage ?? 'pipeline', line);
+                options.onLog?.(line);
+              },
+            });
 
-          item.status = 'ready';
-          item.percent = 100;
-          item.stage = 'done';
-          item.stageMessage = 'Completed';
-          item.detail = 'Completed';
+            item.status = 'ready';
+            item.percent = 100;
+            item.stage = 'done';
+            item.stageMessage = 'Completed';
+            item.detail = 'Completed';
 
-          const updated: ManagedProjectRecord = {
-            ...baseRecord,
-            packageName: result.reconstruct.manifestSummary.packageName,
-            versionName: result.reconstruct.manifestSummary.versionName,
-            status: 'ready',
-            error: undefined,
-            javaFilesCount: result.decompile.javaFilesCount,
-            resourceFilesCount: result.decompile.resourceFilesCount,
-            nativeLibsCount: result.inspection.nativeLibs.length,
-            aiEnabled: result.aiEnabled,
-            updatedAt: new Date().toISOString(),
-          };
-          await this.upsertProject(updated);
-          finalProjects.push(updated);
+            const updated: ManagedProjectRecord = {
+              ...baseRecord,
+              targetPlatform: 'android',
+              targetFormat: 'apk',
+              packageName: result.reconstruct.manifestSummary.packageName,
+              versionName: result.reconstruct.manifestSummary.versionName,
+              status: 'ready',
+              error: undefined,
+              javaFilesCount: result.decompile.javaFilesCount,
+              sourceFilesCount: result.decompile.javaFilesCount,
+              resourceFilesCount: result.decompile.resourceFilesCount,
+              nativeLibsCount: result.inspection.nativeLibs.length,
+              aiEnabled: result.aiEnabled,
+              updatedAt: new Date().toISOString(),
+            };
+            await this.upsertProject(updated);
+            finalProjects.push(updated);
+          } else {
+            // Desktop binary / bundle target (Linux ELF/.deb/.AppImage, Windows PE/.NET, macOS Mach-O/.app, Electron .asar)
+            const desktopRes = await this.desktopPipelineRunner({
+              targetPath: item.apkPath,
+              outputDir: item.outputDir,
+              decompileWithGhidra: options.enableNativeDecompile !== false,
+              maxNativeBinaries: options.maxGhidraLibs ?? 5,
+              signal: controller.signal,
+              callbackUrl: options.callbackUrl ?? this.callbackUrl,
+              onProgress: (ev) => {
+                const scaledPct = aiConfig.enabled ? Math.min(90, Math.round(ev.percent * 0.9)) : ev.percent;
+                const mappedStage = mapDesktopStageToPipelineStage(ev.stage);
+                item.percent = scaledPct;
+                item.stage = mappedStage;
+                item.elapsedMs = ev.elapsedMs;
+                item.detail = ev.detail;
+                item.stageMessage = `${ev.stage}: ${ev.detail}`;
+                options.onProgress?.(item.projectId, {
+                  stage: mappedStage,
+                  status: ev.stage === 'done' ? 'completed' : 'progress',
+                  percent: scaledPct,
+                  message: ev.detail,
+                  detail: ev.detail,
+                  elapsedMs: ev.elapsedMs,
+                  timestamp: new Date().toISOString(),
+                });
+                emitSnapshot(item.jobId);
+              },
+              onLog: (line) => {
+                this.db.appendLog(item.projectId, item.stage ?? 'desktop', line);
+                options.onLog?.(line);
+              },
+            });
+
+            // Optional multi-language AI pass (strictly OFF by default; non-fatal on provider error)
+            let aiApplied = false;
+            if (aiConfig.enabled && aiConfig.provider && aiConfig.model && !controller.signal.aborted) {
+              try {
+                item.stage = 'ai_deobf';
+                item.percent = 92;
+                item.stageMessage = `ai_deobf: Running optional AI deobfuscation (${aiConfig.model})...`;
+                emitSnapshot(item.jobId);
+
+                const preview = await planAiDeobfuscation({
+                  projectDir: item.outputDir,
+                  config: {
+                    provider: aiConfig.provider,
+                    model: aiConfig.model,
+                    endpoint: aiConfig.endpoint,
+                    apiKey: aiConfig.apiKey,
+                  },
+                  signal: controller.signal,
+                  callbackUrl: options.callbackUrl ?? this.callbackUrl,
+                  onLog: (line) => {
+                    this.db.appendLog(item.projectId, 'ai_deobf', line);
+                    options.onLog?.(line);
+                  },
+                });
+                if (aiConfig.autoApply !== false && preview.diffs.length > 0) {
+                  await applyAiDeobfuscationPreview(item.outputDir, preview);
+                  aiApplied = true;
+                }
+              } catch (aiErr) {
+                if (isCancelledError(aiErr) || controller.signal.aborted) {
+                  throw aiErr;
+                }
+                const warnMsg = `[AI] Non-fatal desktop AI pass warning: ${aiErr instanceof Error ? aiErr.message : String(aiErr)}`;
+                this.db.appendLog(item.projectId, 'ai_deobf', warnMsg);
+                options.onLog?.(warnMsg);
+              }
+            }
+
+            item.status = 'ready';
+            item.percent = 100;
+            item.stage = 'done';
+            item.stageMessage = 'Completed';
+            item.detail = 'Completed';
+
+            const pkgName =
+              desktopRes.inspection.macosApp?.plist?.bundleIdentifier ??
+              desktopRes.inspection.asar?.packageJson?.name ??
+              desktopRes.displayName;
+            const verName =
+              desktopRes.inspection.macosApp?.plist?.shortVersion ??
+              desktopRes.inspection.asar?.packageJson?.version ??
+              '1.0.0';
+
+            const updated: ManagedProjectRecord = {
+              ...baseRecord,
+              name: desktopRes.displayName || baseRecord.name,
+              packageName: pkgName,
+              versionName: verName,
+              targetPlatform: desktopRes.platform,
+              targetFormat: desktopRes.format,
+              status: 'ready',
+              error: undefined,
+              javaFilesCount: 0,
+              sourceFilesCount: desktopRes.sourceFilesCount,
+              resourceFilesCount: desktopRes.electronFilesCount,
+              nativeLibsCount: desktopRes.nativeResults.length,
+              aiEnabled: aiConfig.enabled === true && aiApplied,
+              updatedAt: new Date().toISOString(),
+            };
+            await this.upsertProject(updated);
+            finalProjects.push(updated);
+          }
         } catch (err) {
           if (isCancelledError(err) || controller.signal.aborted) {
             item.status = 'cancelled';
@@ -621,6 +790,98 @@ export class ProjectManager {
     const project = await this.getProject(projectId);
     if (!project) {
       throw new Error(`Project not found: ${projectId}`);
+    }
+
+    // Linux native desktop C/CMake rebuild path
+    if (project.targetPlatform === 'linux') {
+      const rebuiltBinPath =
+        options.outputApkPath ??
+        path.join(project.outputDir, '.autoreverse', 'rebuilt', `${sanitizeSlug(project.name)}-rebuilt`);
+      const cmakeFile = path.join(project.outputDir, 'CMakeLists.txt');
+      const nativeDir = path.join(project.outputDir, 'src', 'native');
+      const includeDir = path.join(project.outputDir, 'include');
+
+      try {
+        await fs.mkdir(path.dirname(rebuiltBinPath), { recursive: true });
+        const cFiles = await collectFilesRecursive(nativeDir, '.c');
+        if (cFiles.length === 0) {
+          throw new Error('No reconstructed C source files found under src/native/ to rebuild');
+        }
+
+        let builtArtifact = rebuiltBinPath;
+        let usedCmake = false;
+        if (fsSync.existsSync(cmakeFile)) {
+          const buildDir = path.join(project.outputDir, '.autoreverse', 'cmake-build');
+          try {
+            await this.commandRunner('cmake', ['-S', project.outputDir, '-B', buildDir], {
+              timeoutMs: 60000,
+            });
+            await this.commandRunner('cmake', ['--build', buildDir], { timeoutMs: 120000 });
+            usedCmake = true;
+            builtArtifact = buildDir;
+          } catch {
+            // Fallback to direct gcc compilation if cmake is unavailable
+          }
+        }
+
+        if (!usedCmake) {
+          const gccArgs = ['-std=c11', '-O2'];
+          if (fsSync.existsSync(includeDir)) {
+            gccArgs.push('-I', includeDir);
+          }
+          if (project.targetFormat === 'elf-so') {
+            gccArgs.push('-shared', '-fPIC');
+          }
+          gccArgs.push(...cFiles, '-o', rebuiltBinPath, '-lm');
+          await this.commandRunner('gcc', gccArgs, { timeoutMs: 60000 });
+          builtArtifact = rebuiltBinPath;
+        }
+
+        const updated: ManagedProjectRecord = {
+          ...project,
+          lastRebuildStatus: 'passed',
+          rebuiltApkPath: builtArtifact,
+          lastRebuildError: undefined,
+          lastRebuildAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        await this.upsertProject(updated);
+
+        await emitPipelineCallback(
+          'pipeline:project_rebuilt',
+          {
+            stage: 'project_rebuilt',
+            projectId,
+            packageName: project.packageName,
+            platform: project.targetPlatform,
+            passed: true,
+            rebuiltApkPath: builtArtifact,
+          },
+          { callbackUrl: options.callbackUrl ?? this.callbackUrl }
+        );
+
+        return {
+          projectId,
+          passed: true,
+          rebuiltApkPath: builtArtifact,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const updated: ManagedProjectRecord = {
+          ...project,
+          lastRebuildStatus: 'failed',
+          lastRebuildError: msg,
+          lastRebuildAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        await this.upsertProject(updated);
+
+        return {
+          projectId,
+          passed: false,
+          error: msg,
+        };
+      }
     }
 
     const rebuiltApkPath =

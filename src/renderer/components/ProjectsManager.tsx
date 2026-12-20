@@ -76,6 +76,32 @@ function statusBadgeClass(status: ManagedProjectRecord['status']): string {
   return 'badge-info';
 }
 
+function inferPlatformLabelFromPath(targetPath: string): string {
+  const lower = targetPath.toLowerCase();
+  if (lower.endsWith('.apk')) return 'Android';
+  if (lower.endsWith('.exe') || lower.endsWith('.dll')) return 'Windows';
+  if (lower.endsWith('.app') || lower.endsWith('.app.zip') || lower.endsWith('.dylib')) return 'macOS';
+  if (lower.endsWith('.asar')) return 'Electron';
+  if (lower.endsWith('.deb') || lower.endsWith('.appimage') || lower.endsWith('.so')) return 'Linux';
+  return 'Binary';
+}
+
+function platformBadgeLabel(platform?: ManagedProjectRecord['targetPlatform']): string {
+  switch (platform) {
+    case 'linux':
+      return 'Linux';
+    case 'windows':
+      return 'Windows';
+    case 'macos':
+      return 'macOS';
+    case 'electron':
+      return 'Electron';
+    case 'android':
+    default:
+      return 'Android';
+  }
+}
+
 export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
   projects,
   queue,
@@ -135,15 +161,28 @@ export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
   }, [projects, search]);
 
   const addStagedPaths = (paths: string[]) => {
-    const valid = paths.filter((p) => p.toLowerCase().endsWith('.apk'));
+    const valid = paths.map((p) => p.trim()).filter(Boolean);
     if (valid.length === 0) return;
     setStagedApks((prev) => Array.from(new Set([...prev, ...valid])));
   };
 
-  const handleBrowseApks = async () => {
+  const handleBrowseTargets = async () => {
     if (!window.autoReverse || busyBatch) return;
-    const picked = await window.autoReverse.pickApkFiles();
+    const picked = window.autoReverse.pickTargets
+      ? await window.autoReverse.pickTargets()
+      : await window.autoReverse.pickApkFiles();
     addStagedPaths(picked);
+  };
+
+  const handleBrowseAppFolder = async () => {
+    if (!window.autoReverse || busyBatch) return;
+    if (window.autoReverse.pickAppFolder) {
+      const picked = await window.autoReverse.pickAppFolder();
+      addStagedPaths(picked);
+    } else {
+      const folder = await window.autoReverse.pickFolder('Select macOS .app or Desktop App Folder');
+      if (folder) addStagedPaths([folder]);
+    }
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
@@ -163,7 +202,7 @@ export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
       } else {
         resolvedPath = f.path ?? '';
       }
-      if (resolvedPath && resolvedPath.toLowerCase().endsWith('.apk')) {
+      if (resolvedPath) {
         dropped.push(resolvedPath);
       }
     }
@@ -212,9 +251,11 @@ export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
       <div className="hero-card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
           <div>
-            <h2 style={{ margin: 0, fontSize: 17 }}>Reverse Android APK to Source Code</h2>
+            <h2 style={{ margin: 0, fontSize: 17 }}>
+              Reverse Android, Linux, Windows, macOS & Electron Apps
+            </h2>
             <div style={{ color: 'var(--text-muted)', fontSize: 12, marginTop: 3 }}>
-              Drop an APK, optionally toggle the AI deobfuscation layer, and click <strong>Start Reverse</strong>.
+              Drop an APK, binary, <code>.app</code> bundle, <code>.exe</code>/<code>.dll</code>, ELF/<code>.deb</code>, or <code>.asar</code>, optionally enable AI deobfuscation, and click <strong>Start Reverse</strong>.
             </div>
           </div>
 
@@ -231,17 +272,17 @@ export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
               >
                 <Play size={15} />
                 {stagedApks.length > 1
-                  ? `Start Reverse (${stagedApks.length} APKs)`
+                  ? `Start Reverse (${stagedApks.length} Targets)`
                   : 'Start Reverse'}
               </button>
             )}
           </div>
         </div>
 
-        {/* Dropzone / Picker (Stages APKs cleanly without auto-starting) */}
+        {/* Universal Dropzone / Pickers */}
         <div
           className={`apk-drop-area ${dragging ? 'dragging' : ''}`}
-          onClick={handleBrowseApks}
+          onClick={handleBrowseTargets}
           onDragOver={(e) => {
             e.preventDefault();
             setDragging(true);
@@ -254,25 +295,39 @@ export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
             <div>
               <div style={{ fontWeight: 600, fontSize: 13.5 }}>
                 {stagedApks.length === 0
-                  ? 'Drop .apk file(s) here or click to choose'
-                  : `${stagedApks.length} APK file(s) ready — click Start Reverse or add more`}
+                  ? 'Drop .apk, .exe, .dll, .app, ELF, .deb, .dylib, or .asar here'
+                  : `${stagedApks.length} target(s) staged — click Start Reverse or add more`}
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
-                Deterministic local engine (JADX + Apktool + Reconstructor + Ghidra .so) with safe RAM cap & SQLite indexing
+                Deterministic local engine (JADX + Apktool + Ghidra 12.x + PE/Mach-O/ELF/ASAR + C/JS Deobf) · AI optional & OFF by default
               </div>
             </div>
           </div>
-          <button
-            className="btn"
-            type="button"
-            disabled={busyBatch}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleBrowseApks();
-            }}
-          >
-            <FolderOpen size={14} /> Browse APK
-          </button>
+          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            <button
+              className="btn"
+              type="button"
+              disabled={busyBatch}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleBrowseTargets();
+              }}
+            >
+              <FolderOpen size={14} /> Browse Files
+            </button>
+            <button
+              className="btn"
+              type="button"
+              disabled={busyBatch}
+              title="Pick a macOS .app bundle or unpacked desktop app directory"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleBrowseAppFolder();
+              }}
+            >
+              <FolderInput size={14} /> .app / Folder
+            </button>
+          </div>
         </div>
 
         {stagedApks.length > 0 && (
@@ -280,6 +335,9 @@ export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
             {stagedApks.map((apk) => (
               <span key={apk} className="apk-chip mono" title={apk}>
                 <FileArchive size={13} color="var(--accent)" />
+                <span className="badge badge-info" style={{ fontSize: 10, padding: '1px 5px' }}>
+                  {inferPlatformLabelFromPath(apk)}
+                </span>
                 {apk.split('/').pop()}
                 {!busyBatch && (
                   <X
@@ -523,7 +581,7 @@ export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
             ? liveProgress?.detail ?? activeItem?.detail ?? activeItem?.stageMessage ?? 'Preparing...'
             : stagedApks.length > 0
               ? 'Click Start Reverse to run Inspect -> Decompile -> Reconstruct -> Native .so automatically.'
-              : 'Drop an APK above and click Start Reverse. Memory caps & SQLite storage are active.'}
+              : 'Drop an APK or desktop binary/bundle above and click Start Reverse. Memory caps & SQLite storage are active.'}
         </div>
 
         {queue && queue.items.length > 1 && (
@@ -605,10 +663,10 @@ export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
           <table className="table">
             <thead>
               <tr>
-                <th>Project / Package</th>
+                <th>Project / Platform</th>
                 <th>Status</th>
                 <th>Recovered Source</th>
-                <th>Rebuild APK</th>
+                <th>Rebuild</th>
                 <th style={{ textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
@@ -616,7 +674,17 @@ export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
               {filtered.map((proj) => (
                 <tr key={proj.id}>
                   <td>
-                    <div style={{ fontWeight: 600 }}>{proj.name}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                      <span>{proj.name}</span>
+                      <span className="badge badge-info" style={{ fontSize: 10, padding: '1px 6px' }}>
+                        {platformBadgeLabel(proj.targetPlatform)}
+                      </span>
+                      {proj.targetFormat && proj.targetFormat !== 'apk' && (
+                        <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                          {proj.targetFormat}
+                        </span>
+                      )}
+                    </div>
                     <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                       {proj.packageName} {proj.versionName ? `v${proj.versionName}` : ''}
                     </div>
@@ -633,12 +701,27 @@ export const ProjectsManager: React.FC<ProjectsManagerProps> = ({
                     </div>
                   </td>
                   <td className="mono" style={{ fontSize: 11.5 }}>
-                    <span style={{ marginRight: 8 }}>{proj.javaFilesCount} Java</span>
-                    <span style={{ marginRight: 8 }}>{proj.resourceFilesCount} Res</span>
-                    {proj.nativeLibsCount > 0 && (
-                      <span className="badge badge-info" style={{ gap: 3 }}>
-                        <Cpu size={11} /> {proj.nativeLibsCount} .so
-                      </span>
+                    {proj.targetPlatform && proj.targetPlatform !== 'android' ? (
+                      <>
+                        <span style={{ marginRight: 8 }}>
+                          {proj.sourceFilesCount ?? proj.javaFilesCount} Src
+                        </span>
+                        {proj.nativeLibsCount > 0 && (
+                          <span className="badge badge-info" style={{ gap: 3 }}>
+                            <Cpu size={11} /> {proj.nativeLibsCount} Bin
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <span style={{ marginRight: 8 }}>{proj.javaFilesCount} Java</span>
+                        <span style={{ marginRight: 8 }}>{proj.resourceFilesCount} Res</span>
+                        {proj.nativeLibsCount > 0 && (
+                          <span className="badge badge-info" style={{ gap: 3 }}>
+                            <Cpu size={11} /> {proj.nativeLibsCount} .so
+                          </span>
+                        )}
+                      </>
                     )}
                   </td>
                   <td>

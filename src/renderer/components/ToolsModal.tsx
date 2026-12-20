@@ -21,9 +21,10 @@ export const ToolsModal: React.FC<ToolsModalProps> = ({
         { label: 'Apktool (XML/Res/Smali)', ok: tools.apktool.available, detail: tools.apktool.version || tools.apktool.path || 'Missing' },
         { label: 'Java Runtime (JDK)', ok: tools.java.available, detail: tools.java.version || 'Missing' },
         { label: 'Android SDK (aapt2 + d8)', ok: tools.androidSdk.available, detail: tools.androidSdk.buildToolsVersion ? `build-tools ${tools.androidSdk.buildToolsVersion} / ${tools.androidSdk.platformVersion}` : 'Missing' },
-        { label: 'Ghidra Headless (.so -> C)', ok: tools.ghidra.available, detail: tools.ghidra.version ? `v${tools.ghidra.version} (${tools.ghidra.path})` : 'Missing' },
-        { label: 'ELF Tools (readelf / nm / gcc)', ok: tools.readelf.available && tools.nm.available && tools.gcc.available, detail: tools.gcc.version || 'Missing' },
-        { label: 'Ollama (Optional Local AI)', ok: tools.ollama.running, detail: tools.ollama.running ? `Running (${tools.ollama.models.join(', ') || 'no models'})` : 'Offline (optional)' },
+        { label: 'Ghidra Headless (ELF / PE / Mach-O / .so -> C)', ok: tools.ghidra.available, detail: tools.ghidra.version ? `v${tools.ghidra.version} (${tools.ghidra.path})` : 'Missing' },
+        { label: 'Native Toolchain (gcc / readelf / nm / objdump)', ok: tools.readelf.available && tools.nm.available && tools.gcc.available, detail: tools.gcc.version || 'Missing' },
+        { label: 'ILSpy (.NET C# — optional)', ok: Boolean(tools.ilspycmd?.available), detail: tools.ilspycmd?.available ? (tools.ilspycmd.version || tools.ilspycmd.path || 'Ready') : 'Not installed (optional for .NET)' },
+        { label: 'Ollama (Optional Local AI — Java/C/JS)', ok: tools.ollama.running, detail: tools.ollama.running ? `Running (${tools.ollama.models.join(', ') || 'no models'})` : 'Offline (optional)' },
       ]
     : [];
 

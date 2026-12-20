@@ -7,6 +7,7 @@ import { emitPipelineCallback } from '../debug/callback-client.js';
 import { CommandCancelledError, isCancelledError } from '../process/streaming-runner.js';
 
 export type AiProviderKind = 'ollama' | 'openai-compatible';
+export type AiSourceLanguage = 'java' | 'c' | 'js';
 
 export interface AiDeobfConfig {
   provider: AiProviderKind;
@@ -17,7 +18,7 @@ export interface AiDeobfConfig {
 }
 
 export interface DetectedObfuscatedSymbol {
-  kind: 'class' | 'method' | 'field';
+  kind: 'class' | 'method' | 'field' | 'function' | 'variable';
   name: string;
   context: string;
 }
@@ -27,12 +28,14 @@ export interface ObfuscatedFileCandidate {
   relativePath: string;
   packageName: string;
   className: string;
+  language?: AiSourceLanguage;
   symbols: DetectedObfuscatedSymbol[];
   score: number;
 }
 
 export interface RenameProposal {
-  kind: 'class' | 'method' | 'field';
+  kind: 'class' | 'method' | 'field' | 'function' | 'variable';
+  language?: AiSourceLanguage;
   fileRelativePath: string;
   packageName: string;
   ownerClass: string;
@@ -84,18 +87,169 @@ const PROTECTED_SYMBOLS = new Set([
   'R', 'BuildConfig', 'MainActivity', 'BehaviorSuite', 'main', 'runAll',
   'onCreate', 'onStart', 'onResume', 'onPause', 'onStop', 'onDestroy',
   'onReceive', 'onBind', 'onClick', 'toString', 'equals', 'hashCode', 'compare',
+  'DllMain', 'WinMain', 'wWinMain', 'JNI_OnLoad', 'JNI_OnUnload',
+]);
+
+const C_CPP_KEYWORDS = new Set([
+  'alignas', 'alignof', 'auto', 'bool', 'break', 'case', 'catch', 'char', 'class',
+  'const', 'constexpr', 'continue', 'default', 'delete', 'do', 'double', 'else',
+  'enum', 'explicit', 'extern', 'false', 'float', 'for', 'friend', 'goto', 'if',
+  'inline', 'int', 'long', 'mutable', 'namespace', 'new', 'noexcept', 'nullptr',
+  'operator', 'private', 'protected', 'public', 'register', 'reinterpret_cast',
+  'restrict', 'return', 'short', 'signed', 'sizeof', 'static', 'static_cast',
+  'struct', 'switch', 'template', 'this', 'throw', 'true', 'try', 'typedef',
+  'typeid', 'typename', 'union', 'unsigned', 'using', 'virtual', 'void', 'volatile',
+  'while', 'NULL', 'size_t', 'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t',
+  'int8_t', 'int16_t', 'int32_t', 'int64_t',
+]);
+
+const JS_TS_KEYWORDS = new Set([
+  'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger',
+  'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false',
+  'finally', 'for', 'function', 'if', 'implements', 'import', 'in', 'instanceof',
+  'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public',
+  'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof',
+  'undefined', 'var', 'void', 'while', 'with', 'yield', 'async', 'of',
 ]);
 
 export function isValidJavaIdentifier(name: string): boolean {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && !JAVA_KEYWORDS.has(name);
 }
 
-export function isLikelyObfuscatedName(name: string, kind: 'class' | 'method' | 'field'): boolean {
+export function isValidCIdentifier(name: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !C_CPP_KEYWORDS.has(name);
+}
+
+export function isValidJsIdentifier(name: string): boolean {
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && !JS_TS_KEYWORDS.has(name);
+}
+
+export function isLikelyObfuscatedName(
+  name: string,
+  kind: 'class' | 'method' | 'field' | 'function' | 'variable'
+): boolean {
   if (PROTECTED_SYMBOLS.has(name)) return false;
   if (/^[a-z]{1,2}$/.test(name)) return true;
   if (kind === 'class' && /^C\d+[a-z]{1,2}$/.test(name)) return true;
   if (/^[a-z]\d{1,2}$/.test(name)) return true;
   return false;
+}
+
+export function isLikelyObfuscatedCName(name: string): boolean {
+  if (PROTECTED_SYMBOLS.has(name) || C_CPP_KEYWORDS.has(name)) return false;
+  if (/^(?:FUN|DAT|LAB)_[0-9a-fA-F]{4,16}$/.test(name)) return true;
+  if (/^(?:param|local|auStack|unaff)_[0-9a-zA-Z]+$/.test(name)) return true;
+  if (/^(?:[iupcsbl]Var|pp[a-z]Var|p[a-z]Var)\d+$/.test(name)) return true;
+  return false;
+}
+
+export function isLikelyObfuscatedJsName(name: string, isFunctionDecl = false): boolean {
+  if (PROTECTED_SYMBOLS.has(name) || JS_TS_KEYWORDS.has(name)) return false;
+  if (/^_0x[0-9a-fA-F]{2,}$/.test(name)) return true;
+  if (isFunctionDecl && /^[a-z_$][0-9a-z]?$/.test(name) && !['fn', 'cb', 'ok'].includes(name)) {
+    return true;
+  }
+  if (/^_[a-z]\d+$/.test(name)) return true;
+  return false;
+}
+
+export function detectObfuscatedSymbolsInC(
+  cSource: string,
+  filePath: string,
+  relativePath: string
+): ObfuscatedFileCandidate | null {
+  const symbols: DetectedObfuscatedSymbol[] = [];
+  const seen = new Set<string>();
+
+  // Detect obfuscated function definitions (e.g. `uint32_t FUN_00401000(...) {`)
+  for (const m of cSource.matchAll(
+    /(?:^|\n)\s*(?:static\s+)?(?:inline\s+)?[A-Za-z_][A-Za-z0-9_*\s]*?\b(FUN_[0-9a-fA-F]{4,16}|[a-z]{1,2}\d?)\s*\([^;{}]*\)\s*\{/g
+  )) {
+    const fnName = m[1];
+    if (
+      (isLikelyObfuscatedCName(fnName) || (/^[a-z]{1,2}\d?$/.test(fnName) && !C_CPP_KEYWORDS.has(fnName))) &&
+      !seen.has(`function:${fnName}`)
+    ) {
+      seen.add(`function:${fnName}`);
+      symbols.push({ kind: 'function', name: fnName, context: m[0].trim().slice(0, 100) });
+    }
+  }
+
+  // Detect Ghidra obfuscated variables/globals (`DAT_*`, `param_*`, `local_*`, `iVar1`, `uVar2`)
+  const withoutCommentsOrStrings = cSource
+    .replace(/\/\/[^\n]*/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/"(?:\\.|[^"\\])*"/g, '""');
+
+  for (const m of withoutCommentsOrStrings.matchAll(
+    /\b(DAT_[0-9a-fA-F]{4,16}|param_\d+|local_[0-9a-fA-F]+|(?:[iupcsbl]Var|p[a-z]Var)\d+)\b/g
+  )) {
+    const varName = m[1];
+    if (!seen.has(`variable:${varName}`) && !seen.has(`function:${varName}`)) {
+      seen.add(`variable:${varName}`);
+      symbols.push({ kind: 'variable', name: varName, context: `symbol ${varName}` });
+      if (symbols.length >= 20) break;
+    }
+  }
+
+  if (symbols.length === 0) return null;
+
+  return {
+    filePath,
+    relativePath,
+    packageName: '',
+    className: path.basename(filePath),
+    language: 'c',
+    symbols,
+    score: Math.min(1, symbols.length / 4),
+  };
+}
+
+export function detectObfuscatedSymbolsInJs(
+  jsSource: string,
+  filePath: string,
+  relativePath: string
+): ObfuscatedFileCandidate | null {
+  const symbols: DetectedObfuscatedSymbol[] = [];
+  const seen = new Set<string>();
+
+  // Function declarations: `function _0x1234(...)` or `function a(...)`
+  for (const m of jsSource.matchAll(
+    /\bfunction\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\([^)]*\)/g
+  )) {
+    const name = m[1];
+    if (isLikelyObfuscatedJsName(name, true) && !seen.has(`function:${name}`)) {
+      seen.add(`function:${name}`);
+      symbols.push({ kind: 'function', name, context: m[0].trim().slice(0, 100) });
+    }
+  }
+
+  // Variable / arrow function declarations: `const _0x12ab = ...`
+  for (const m of jsSource.matchAll(
+    /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=/g
+  )) {
+    const name = m[1];
+    const after = jsSource.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 40).trimStart();
+    const isArrowFn = /^(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>|^function\b/.test(after);
+    const kind: 'function' | 'variable' = isArrowFn ? 'function' : 'variable';
+    if (isLikelyObfuscatedJsName(name, isArrowFn) && !seen.has(`${kind}:${name}`) && !seen.has(`function:${name}`)) {
+      seen.add(`${kind}:${name}`);
+      symbols.push({ kind, name, context: m[0].trim() });
+      if (symbols.length >= 20) break;
+    }
+  }
+
+  if (symbols.length === 0) return null;
+
+  return {
+    filePath,
+    relativePath,
+    packageName: '',
+    className: path.basename(filePath),
+    language: 'js',
+    symbols,
+    score: Math.min(1, symbols.length / 4),
+  };
 }
 
 export function detectObfuscatedSymbolsInJava(
@@ -158,13 +312,14 @@ export async function scanObfuscatedProject(
   projectDir: string,
   options: { preferredPackage?: string; maxScanFiles?: number; signal?: AbortSignal } = {}
 ): Promise<ObfuscatedFileCandidate[]> {
-  const javaDir = path.join(path.resolve(projectDir), 'app', 'src', 'main', 'java');
-  let files = await collectFilesRecursive(javaDir, '.java');
+  const resolvedRoot = path.resolve(projectDir);
+  const javaDir = path.join(resolvedRoot, 'app', 'src', 'main', 'java');
+  let javaFiles = await collectFilesRecursive(javaDir, '.java');
 
   // On huge APKs (20k+ files), prioritize the app's own package directory first and bound scan count
   if (options.preferredPackage) {
     const pkgPrefix = path.join(javaDir, ...options.preferredPackage.split('.')) + path.sep;
-    files.sort((a, b) => {
+    javaFiles.sort((a, b) => {
       const aOwn = a.startsWith(pkgPrefix) ? 0 : 1;
       const bOwn = b.startsWith(pkgPrefix) ? 0 : 1;
       return aOwn - bOwn || a.localeCompare(b);
@@ -172,20 +327,72 @@ export async function scanObfuscatedProject(
   }
 
   const maxScan = options.maxScanFiles ?? 2500;
-  if (files.length > maxScan) {
-    files = files.slice(0, maxScan);
+  if (javaFiles.length > maxScan) {
+    javaFiles = javaFiles.slice(0, maxScan);
   }
 
   const candidates: ObfuscatedFileCandidate[] = [];
 
-  for (const filePath of files) {
+  for (const filePath of javaFiles) {
     if (options.signal?.aborted) {
       throw new CommandCancelledError('AI obfuscation scan cancelled');
     }
     const content = await fs.readFile(filePath, 'utf8');
-    const rel = path.relative(projectDir, filePath).replace(/\\/g, '/');
+    const rel = path.relative(resolvedRoot, filePath).replace(/\\/g, '/');
     const candidate = detectObfuscatedSymbolsInJava(content, filePath, rel);
-    if (candidate) candidates.push(candidate);
+    if (candidate) {
+      candidate.language = 'java';
+      candidates.push(candidate);
+    }
+  }
+
+  // Scan C/C++ sources (desktop native + Android JNI cpp)
+  const cDirs = [
+    path.join(resolvedRoot, 'src', 'native'),
+    path.join(resolvedRoot, 'app', 'src', 'main', 'cpp'),
+  ];
+  for (const cDir of cDirs) {
+    if (!fsSync.existsSync(cDir)) continue;
+    const cFiles = [
+      ...(await collectFilesRecursive(cDir, '.c')),
+      ...(await collectFilesRecursive(cDir, '.cpp')),
+      ...(await collectFilesRecursive(cDir, '.h')),
+    ].slice(0, 200);
+    for (const filePath of cFiles) {
+      if (options.signal?.aborted) {
+        throw new CommandCancelledError('AI obfuscation scan cancelled');
+      }
+      const stat = await fs.stat(filePath);
+      if (stat.size > 256 * 1024) continue;
+      const content = await fs.readFile(filePath, 'utf8');
+      const rel = path.relative(resolvedRoot, filePath).replace(/\\/g, '/');
+      const candidate = detectObfuscatedSymbolsInC(content, filePath, rel);
+      if (candidate) candidates.push(candidate);
+    }
+  }
+
+  // Scan Electron JS/TS sources
+  const jsDir = path.join(resolvedRoot, 'src', 'electron');
+  if (fsSync.existsSync(jsDir)) {
+    const jsFiles = [
+      ...(await collectFilesRecursive(jsDir, '.js')),
+      ...(await collectFilesRecursive(jsDir, '.mjs')),
+      ...(await collectFilesRecursive(jsDir, '.cjs')),
+      ...(await collectFilesRecursive(jsDir, '.ts')),
+    ]
+      .filter((f) => !f.includes(`${path.sep}node_modules${path.sep}`))
+      .slice(0, 200);
+    for (const filePath of jsFiles) {
+      if (options.signal?.aborted) {
+        throw new CommandCancelledError('AI obfuscation scan cancelled');
+      }
+      const stat = await fs.stat(filePath);
+      if (stat.size > 256 * 1024) continue;
+      const content = await fs.readFile(filePath, 'utf8');
+      const rel = path.relative(resolvedRoot, filePath).replace(/\\/g, '/');
+      const candidate = detectObfuscatedSymbolsInJs(content, filePath, rel);
+      if (candidate) candidates.push(candidate);
+    }
   }
 
   candidates.sort((a, b) => b.score - a.score || a.relativePath.localeCompare(b.relativePath));
@@ -280,39 +487,87 @@ export function validateRenameProposals(
     .replace(/"(?:\\.|[^"\\])*"/g, '""')
     .replace(/'(?:\\.|[^'\\])*'/g, "''");
 
+  const lang: AiSourceLanguage = candidate.language ?? 'java';
+
   for (const raw of rawProposals) {
     const kind = raw.kind;
     const originalName = String(raw.originalName ?? '').trim();
     const suggestedName = String(raw.suggestedName ?? '').trim();
 
-    if (kind !== 'class' && kind !== 'method' && kind !== 'field') {
-      rejected.push({ proposal: raw, reason: 'Invalid symbol kind' });
-      continue;
+    if (lang === 'java') {
+      if (kind !== 'class' && kind !== 'method' && kind !== 'field') {
+        rejected.push({ proposal: raw, reason: 'Invalid symbol kind' });
+        continue;
+      }
+      if (!validSourceSet.has(`${kind}:${originalName}`)) {
+        rejected.push({ proposal: raw, reason: `Symbol ${kind}:${originalName} not in obfuscated target list` });
+        continue;
+      }
+      if (PROTECTED_SYMBOLS.has(originalName)) {
+        rejected.push({ proposal: raw, reason: `Symbol ${originalName} is protected` });
+        continue;
+      }
+      if (!isValidJavaIdentifier(suggestedName)) {
+        rejected.push({ proposal: raw, reason: `Suggested name "${suggestedName}" is not a valid Java identifier` });
+        continue;
+      }
+      if (suggestedName === originalName) {
+        rejected.push({ proposal: raw, reason: 'Suggested name equals original name' });
+        continue;
+      }
+      if (kind === 'class' && !/^[A-Z]/.test(suggestedName)) {
+        rejected.push({ proposal: raw, reason: `Class name "${suggestedName}" must be PascalCase` });
+        continue;
+      }
+      if ((kind === 'method' || kind === 'field') && !/^[a-z]/.test(suggestedName)) {
+        rejected.push({ proposal: raw, reason: `${kind} name "${suggestedName}" must be camelCase` });
+        continue;
+      }
+    } else if (lang === 'c') {
+      if (kind !== 'function' && kind !== 'variable') {
+        rejected.push({ proposal: raw, reason: 'Invalid C/C++ symbol kind (expected function or variable)' });
+        continue;
+      }
+      if (!validSourceSet.has(`${kind}:${originalName}`)) {
+        rejected.push({ proposal: raw, reason: `Symbol ${kind}:${originalName} not in obfuscated C target list` });
+        continue;
+      }
+      if (PROTECTED_SYMBOLS.has(originalName)) {
+        rejected.push({ proposal: raw, reason: `Symbol ${originalName} is protected` });
+        continue;
+      }
+      if (!isValidCIdentifier(suggestedName)) {
+        rejected.push({ proposal: raw, reason: `Suggested name "${suggestedName}" is not a valid C/C++ identifier` });
+        continue;
+      }
+      if (suggestedName === originalName) {
+        rejected.push({ proposal: raw, reason: 'Suggested name equals original name' });
+        continue;
+      }
+    } else {
+      // JS / TS
+      if (kind !== 'function' && kind !== 'variable' && kind !== 'class') {
+        rejected.push({ proposal: raw, reason: 'Invalid JS/TS symbol kind (expected function, variable, or class)' });
+        continue;
+      }
+      if (!validSourceSet.has(`${kind}:${originalName}`)) {
+        rejected.push({ proposal: raw, reason: `Symbol ${kind}:${originalName} not in obfuscated JS target list` });
+        continue;
+      }
+      if (PROTECTED_SYMBOLS.has(originalName)) {
+        rejected.push({ proposal: raw, reason: `Symbol ${originalName} is protected` });
+        continue;
+      }
+      if (!isValidJsIdentifier(suggestedName)) {
+        rejected.push({ proposal: raw, reason: `Suggested name "${suggestedName}" is not a valid JS/TS identifier` });
+        continue;
+      }
+      if (suggestedName === originalName) {
+        rejected.push({ proposal: raw, reason: 'Suggested name equals original name' });
+        continue;
+      }
     }
-    if (!validSourceSet.has(`${kind}:${originalName}`)) {
-      rejected.push({ proposal: raw, reason: `Symbol ${kind}:${originalName} not in obfuscated target list` });
-      continue;
-    }
-    if (PROTECTED_SYMBOLS.has(originalName)) {
-      rejected.push({ proposal: raw, reason: `Symbol ${originalName} is protected` });
-      continue;
-    }
-    if (!isValidJavaIdentifier(suggestedName)) {
-      rejected.push({ proposal: raw, reason: `Suggested name "${suggestedName}" is not a valid Java identifier` });
-      continue;
-    }
-    if (suggestedName === originalName) {
-      rejected.push({ proposal: raw, reason: 'Suggested name equals original name' });
-      continue;
-    }
-    if (kind === 'class' && !/^[A-Z]/.test(suggestedName)) {
-      rejected.push({ proposal: raw, reason: `Class name "${suggestedName}" must be PascalCase` });
-      continue;
-    }
-    if ((kind === 'method' || kind === 'field') && !/^[a-z]/.test(suggestedName)) {
-      rejected.push({ proposal: raw, reason: `${kind} name "${suggestedName}" must be camelCase` });
-      continue;
-    }
+
     if (usedTargets.has(`${kind}:${suggestedName}`)) {
       rejected.push({ proposal: raw, reason: `Duplicate target name "${suggestedName}"` });
       continue;
@@ -327,6 +582,7 @@ export function validateRenameProposals(
     usedTargets.add(`${kind}:${suggestedName}`);
     accepted.push({
       kind,
+      language: lang,
       fileRelativePath: candidate.relativePath,
       packageName: candidate.packageName,
       ownerClass: candidate.className,
@@ -394,8 +650,8 @@ export function replaceJavaIdentifierTokens(
       continue;
     }
 
-    // String or char literal
-    if (ch === '"' || ch === "'") {
+    // String, char, or JS template literal
+    if (ch === '"' || ch === "'" || ch === '`') {
       const quote = ch;
       let j = i + 1;
       while (j < n) {
@@ -539,16 +795,21 @@ export async function requestLlmRenameProposals(
     .map((s) => `- ${s.kind}: "${s.name}" (${s.context})`)
     .join('\n');
 
+  const lang: AiSourceLanguage = candidate.language ?? 'java';
   const systemPrompt =
-    'You are an Android Java reverse-engineering assistant. Suggest clean, semantic Java names ONLY for the listed obfuscated symbols. Respond strictly as compact JSON: {"renames":[{"kind":"class|method|field","originalName":"...","suggestedName":"...","confidence":0.9,"reason":"3-5 words"}]}. Use PascalCase for class names and camelCase for methods and fields. Never use Java keywords. Keep reasons very brief (3-5 words).';
+    lang === 'c'
+      ? 'You are a C/C++ reverse-engineering assistant. Suggest clean, semantic C identifiers ONLY for the listed obfuscated symbols. Respond strictly as compact JSON: {"renames":[{"kind":"function|variable","originalName":"...","suggestedName":"...","confidence":0.9,"reason":"3-5 words"}]}. Use snake_case for C functions and variables. Never use C/C++ keywords. Keep reasons very brief (3-5 words).'
+      : lang === 'js'
+        ? 'You are a JavaScript/Electron reverse-engineering assistant. Suggest clean, semantic JavaScript identifiers ONLY for the listed obfuscated symbols. Respond strictly as compact JSON: {"renames":[{"kind":"function|variable|class","originalName":"...","suggestedName":"...","confidence":0.9,"reason":"3-5 words"}]}. Use camelCase for functions/variables and PascalCase for classes. Never use JS keywords. Keep reasons very brief (3-5 words).'
+        : 'You are an Android Java reverse-engineering assistant. Suggest clean, semantic Java names ONLY for the listed obfuscated symbols. Respond strictly as compact JSON: {"renames":[{"kind":"class|method|field","originalName":"...","suggestedName":"...","confidence":0.9,"reason":"3-5 words"}]}. Use PascalCase for class names and camelCase for methods and fields. Never use Java keywords. Keep reasons very brief (3-5 words).';
 
+  const codeFenceLang = lang === 'c' ? 'c' : lang === 'js' ? 'javascript' : 'java';
   const userPrompt = `File: ${candidate.relativePath}
-Package: ${candidate.packageName}
-Obfuscated symbols to rename:
+${candidate.packageName ? `Package: ${candidate.packageName}\n` : ''}Obfuscated symbols to rename:
 ${symbolList}
 
-Java source:
-\`\`\`java
+Source:
+\`\`\`${codeFenceLang}
 ${javaSource.slice(0, 6000)}
 \`\`\`
 Return ONLY JSON.`;
@@ -669,131 +930,215 @@ export async function buildRenameDiffPreview(
 ): Promise<FileRenameDiff[]> {
   if (proposals.length === 0) return [];
   const resolvedRoot = path.resolve(projectDir);
-  const javaDir = path.join(resolvedRoot, 'app', 'src', 'main', 'java');
-  const allJavaFiles = await collectFilesRecursive(javaDir, '.java');
-
-  const classRenames = proposals.filter((p) => p.kind === 'class');
-  const methodRenames = proposals.filter((p) => p.kind === 'method');
-  const fieldRenames = proposals.filter((p) => p.kind === 'field');
-
   const diffs: FileRenameDiff[] = [];
 
-  for (const filePath of allJavaFiles) {
-    const origRel = path.relative(resolvedRoot, filePath).replace(/\\/g, '/');
-    const origContent = await fs.readFile(filePath, 'utf8');
-    const filePkg = origContent.match(/^\s*package\s+([a-zA-Z0-9_.]+)\s*;/m)?.[1] ?? '';
+  const javaProposals = proposals.filter((p) => (p.language ?? 'java') === 'java');
+  const cProposals = proposals.filter((p) => p.language === 'c');
+  const jsProposals = proposals.filter((p) => p.language === 'js');
 
-    let newContent = origContent;
-    let newRel = origRel;
+  // --- Java cross-file renames ---
+  if (javaProposals.length > 0) {
+    const javaDir = path.join(resolvedRoot, 'app', 'src', 'main', 'java');
+    const allJavaFiles = await collectFilesRecursive(javaDir, '.java');
 
-    // 1. Apply cross-file method call renames BEFORE class name changes (so ownerClass matches original var types!)
-    for (const mProp of methodRenames) {
-      if (mProp.fileRelativePath === origRel) continue;
-      if (
-        filePkg !== mProp.packageName &&
-        !origContent.includes(`import ${mProp.packageName}.${mProp.ownerClass};`)
-      ) {
-        continue;
-      }
-      const varNames = new Set<string>();
-      const varRe = new RegExp(`\\b${mProp.ownerClass}\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\b`, 'g');
-      for (const vm of newContent.matchAll(varRe)) {
-        varNames.add(vm[1]);
-      }
-      for (const varName of varNames) {
-        const callRe = new RegExp(`\\b${varName}\\s*\\.\\s*${mProp.originalName}(\\s*\\()`, 'g');
-        newContent = newContent.replace(callRe, `${varName}.${mProp.suggestedName}$1`);
-      }
-      // Also handle inline constructor chains (`new a(...).b(...)`) and static calls (`a.b(...)`)
-      const inlineCtorCallRe = new RegExp(
-        `(\\bnew\\s+${mProp.ownerClass}\\s*\\([^)]*\\)\\s*\\.\\s*)${mProp.originalName}(\\s*\\()`,
-        'g'
-      );
-      newContent = newContent.replace(inlineCtorCallRe, `$1${mProp.suggestedName}$2`);
-      const staticCallRe = new RegExp(
-        `\\b${mProp.ownerClass}\\s*\\.\\s*${mProp.originalName}(\\s*\\()`,
-        'g'
-      );
-      newContent = newContent.replace(staticCallRe, `${mProp.ownerClass}.${mProp.suggestedName}$1`);
-    }
+    const classRenames = javaProposals.filter((p) => p.kind === 'class');
+    const methodRenames = javaProposals.filter((p) => p.kind === 'method');
+    const fieldRenames = javaProposals.filter((p) => p.kind === 'field');
 
-    // 2. Apply class renames (declarations, constructors, `new X(`, type refs, imports)
-    // Done BEFORE local method renames so `public a(...)` constructors become `public Invoice(...)`
-    // and never collide with a same-named method `public int a(...)`!
-    for (const cProp of classRenames) {
-      const samePkg = filePkg === cProp.packageName;
-      const hasImport = origContent.includes(`import ${cProp.packageName}.${cProp.originalName};`);
-      if (!samePkg && !hasImport && cProp.fileRelativePath !== origRel) continue;
+    for (const filePath of allJavaFiles) {
+      const origRel = path.relative(resolvedRoot, filePath).replace(/\\/g, '/');
+      const origContent = await fs.readFile(filePath, 'utf8');
+      const filePkg = origContent.match(/^\s*package\s+([a-zA-Z0-9_.]+)\s*;/m)?.[1] ?? '';
 
-      if (cProp.fileRelativePath === origRel) {
-        // Rename constructor declarations explicitly (`public a(` -> `public Invoice(`)
-        const ctorRe = new RegExp(
-          `^(\\s*(?:public|protected|private)\\s+)${cProp.originalName}(\\s*\\()`,
-          'gm'
+      let newContent = origContent;
+      let newRel = origRel;
+
+      // 1. Apply cross-file method call renames BEFORE class name changes
+      for (const mProp of methodRenames) {
+        if (mProp.fileRelativePath === origRel) continue;
+        if (
+          filePkg !== mProp.packageName &&
+          !origContent.includes(`import ${mProp.packageName}.${mProp.ownerClass};`)
+        ) {
+          continue;
+        }
+        const varNames = new Set<string>();
+        const varRe = new RegExp(`\\b${mProp.ownerClass}\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\b`, 'g');
+        for (const vm of newContent.matchAll(varRe)) {
+          varNames.add(vm[1]);
+        }
+        for (const varName of varNames) {
+          const callRe = new RegExp(`\\b${varName}\\s*\\.\\s*${mProp.originalName}(\\s*\\()`, 'g');
+          newContent = newContent.replace(callRe, `${varName}.${mProp.suggestedName}$1`);
+        }
+        const inlineCtorCallRe = new RegExp(
+          `(\\bnew\\s+${mProp.ownerClass}\\s*\\([^)]*\\)\\s*\\.\\s*)${mProp.originalName}(\\s*\\()`,
+          'g'
         );
-        newContent = newContent.replace(ctorRe, `$1${cProp.suggestedName}$2`);
+        newContent = newContent.replace(inlineCtorCallRe, `$1${mProp.suggestedName}$2`);
+        const staticCallRe = new RegExp(
+          `\\b${mProp.ownerClass}\\s*\\.\\s*${mProp.originalName}(\\s*\\()`,
+          'g'
+        );
+        newContent = newContent.replace(staticCallRe, `${mProp.ownerClass}.${mProp.suggestedName}$1`);
       }
 
-      // Rename `new a(` -> `new Invoice(`
-      const newExprRe = new RegExp(`\\bnew\\s+${cProp.originalName}(\\s*\\()`, 'g');
-      newContent = newContent.replace(newExprRe, `new ${cProp.suggestedName}$1`);
+      // 2. Apply class renames
+      for (const cProp of classRenames) {
+        const samePkg = filePkg === cProp.packageName;
+        const hasImport = origContent.includes(`import ${cProp.packageName}.${cProp.originalName};`);
+        if (!samePkg && !hasImport && cProp.fileRelativePath !== origRel) continue;
 
-      // Rename non-call identifier occurrences (class decl, type annotations, imports, `.class`)
-      newContent = replaceJavaIdentifierTokens(newContent, (ident, prev, next) => {
-        if (ident !== cProp.originalName) return undefined;
-        // Skip method calls (`foo(` or `.foo(`) and field accesses (`this.a`)
-        if (next === '(') return undefined;
-        if (prev === '.' && !samePkg && !hasImport) return undefined;
-        if (prev === '.' && next !== ';') return undefined; // keep `this.a`, rename `import pkg.a;`
-        return cProp.suggestedName;
-      });
+        if (cProp.fileRelativePath === origRel) {
+          const ctorRe = new RegExp(
+            `^(\\s*(?:public|protected|private)\\s+)${cProp.originalName}(\\s*\\()`,
+            'gm'
+          );
+          newContent = newContent.replace(ctorRe, `$1${cProp.suggestedName}$2`);
+        }
 
-      if (cProp.fileRelativePath === origRel) {
-        const dirName = path.posix.dirname(origRel);
-        newRel = `${dirName}/${cProp.suggestedName}.java`;
+        const newExprRe = new RegExp(`\\bnew\\s+${cProp.originalName}(\\s*\\()`, 'g');
+        newContent = newContent.replace(newExprRe, `new ${cProp.suggestedName}$1`);
+
+        newContent = replaceJavaIdentifierTokens(newContent, (ident, prev, next) => {
+          if (ident !== cProp.originalName) return undefined;
+          if (next === '(') return undefined;
+          if (prev === '.' && !samePkg && !hasImport) return undefined;
+          if (prev === '.' && next !== ';') return undefined;
+          return cProp.suggestedName;
+        });
+
+        if (cProp.fileRelativePath === origRel) {
+          const dirName = path.posix.dirname(origRel);
+          newRel = `${dirName}/${cProp.suggestedName}.java`;
+        }
+      }
+
+      // 3. Apply member (method/field) renames in their declaring file
+      const localMethods = new Map(
+        methodRenames
+          .filter((p) => p.fileRelativePath === origRel)
+          .map((p) => [p.originalName, p.suggestedName])
+      );
+      const localFields = new Map(
+        fieldRenames
+          .filter((p) => p.fileRelativePath === origRel)
+          .map((p) => [p.originalName, p.suggestedName])
+      );
+
+      if (localMethods.size > 0 || localFields.size > 0) {
+        newContent = replaceJavaIdentifierTokens(newContent, (ident, prev, next) => {
+          if (localMethods.has(ident) && next === '(' && prev !== 'w') {
+            return localMethods.get(ident);
+          }
+          if (localFields.has(ident) && next !== '(' && prev === '.') {
+            return localFields.get(ident);
+          }
+          return undefined;
+        });
+        for (const [oldField, newField] of localFields) {
+          const declRe = new RegExp(
+            `^(\\s*(?:private|protected|public)\\s+(?:static\\s+)?(?:final\\s+)?[A-Za-z0-9_$.<>\\[\\]]+\\s+)${oldField}(\\s*(?:=|;))`,
+            'gm'
+          );
+          newContent = newContent.replace(declRe, `$1${newField}$2`);
+        }
+      }
+
+      if (newContent !== origContent || newRel !== origRel) {
+        const unifiedDiff = createTwoFilesPatch(origRel, newRel, origContent, newContent);
+        diffs.push({
+          originalRelativePath: origRel,
+          newRelativePath: newRel,
+          unifiedDiff,
+          originalContent: origContent,
+          newContent,
+        });
       }
     }
+  }
 
-    // 3. Apply member (method/field) renames in their declaring file
-    const localMethods = new Map(
-      methodRenames
-        .filter((p) => p.fileRelativePath === origRel)
-        .map((p) => [p.originalName, p.suggestedName])
-    );
-    const localFields = new Map(
-      fieldRenames
-        .filter((p) => p.fileRelativePath === origRel)
-        .map((p) => [p.originalName, p.suggestedName])
+  // --- C/C++ cross-file (source + headers) renames ---
+  if (cProposals.length > 0) {
+    const cRoots = [
+      path.join(resolvedRoot, 'src', 'native'),
+      path.join(resolvedRoot, 'include'),
+      path.join(resolvedRoot, 'app', 'src', 'main', 'cpp'),
+    ];
+    const allCFiles: string[] = [];
+    for (const r of cRoots) {
+      if (!fsSync.existsSync(r)) continue;
+      allCFiles.push(
+        ...(await collectFilesRecursive(r, '.c')),
+        ...(await collectFilesRecursive(r, '.cpp')),
+        ...(await collectFilesRecursive(r, '.h'))
+      );
+    }
+
+    const globalCFuncMap = new Map(
+      cProposals.filter((p) => p.kind === 'function').map((p) => [p.originalName, p.suggestedName])
     );
 
-    if (localMethods.size > 0 || localFields.size > 0) {
-      newContent = replaceJavaIdentifierTokens(newContent, (ident, prev, next) => {
-        if (localMethods.has(ident) && next === '(' && prev !== 'w') {
-          return localMethods.get(ident);
-        }
-        if (localFields.has(ident) && next !== '(' && prev === '.') {
-          return localFields.get(ident);
-        }
+    for (const filePath of allCFiles) {
+      const origRel = path.relative(resolvedRoot, filePath).replace(/\\/g, '/');
+      const origContent = await fs.readFile(filePath, 'utf8');
+      const localCVars = new Map(
+        cProposals
+          .filter((p) => p.kind === 'variable' && p.fileRelativePath === origRel)
+          .map((p) => [p.originalName, p.suggestedName])
+      );
+
+      if (globalCFuncMap.size === 0 && localCVars.size === 0) continue;
+
+      const newContent = replaceJavaIdentifierTokens(origContent, (ident, prev) => {
+        // Avoid renaming struct fields after `.` or `->`
+        if (prev === '.' || prev === '>') return undefined;
+        if (globalCFuncMap.has(ident)) return globalCFuncMap.get(ident);
+        if (localCVars.has(ident)) return localCVars.get(ident);
         return undefined;
       });
-      for (const [oldField, newField] of localFields) {
-        const declRe = new RegExp(
-          `^(\\s*(?:private|protected|public)\\s+(?:static\\s+)?(?:final\\s+)?[A-Za-z0-9_$.<>\\[\\]]+\\s+)${oldField}(\\s*(?:=|;))`,
-          'gm'
-        );
-        newContent = newContent.replace(declRe, `$1${newField}$2`);
+
+      if (newContent !== origContent) {
+        diffs.push({
+          originalRelativePath: origRel,
+          newRelativePath: origRel,
+          unifiedDiff: createTwoFilesPatch(origRel, origRel, origContent, newContent),
+          originalContent: origContent,
+          newContent,
+        });
       }
     }
+  }
 
-    if (newContent !== origContent || newRel !== origRel) {
-      const unifiedDiff = createTwoFilesPatch(origRel, newRel, origContent, newContent);
-      diffs.push({
-        originalRelativePath: origRel,
-        newRelativePath: newRel,
-        unifiedDiff,
-        originalContent: origContent,
-        newContent,
+  // --- JS/TS renames ---
+  if (jsProposals.length > 0) {
+    const byFile = new Map<string, RenameProposal[]>();
+    for (const prop of jsProposals) {
+      const list = byFile.get(prop.fileRelativePath) ?? [];
+      list.push(prop);
+      byFile.set(prop.fileRelativePath, list);
+    }
+
+    for (const [origRel, fileProps] of byFile) {
+      const absPath = path.join(resolvedRoot, origRel);
+      if (!fsSync.existsSync(absPath)) continue;
+      const origContent = await fs.readFile(absPath, 'utf8');
+      const renameMap = new Map(fileProps.map((p) => [p.originalName, p.suggestedName]));
+
+      const newContent = replaceJavaIdentifierTokens(origContent, (ident, prev) => {
+        if (prev === '.') return undefined; // Preserve property accesses (`obj.a`)
+        return renameMap.get(ident);
       });
+
+      if (newContent !== origContent) {
+        diffs.push({
+          originalRelativePath: origRel,
+          newRelativePath: origRel,
+          unifiedDiff: createTwoFilesPatch(origRel, origRel, origContent, newContent),
+          originalContent: origContent,
+          newContent,
+        });
+      }
     }
   }
 
@@ -862,12 +1207,16 @@ export async function planAiDeobfuscation(options: {
   const diffs = await buildRenameDiffPreview(options.projectDir, proposals);
   onSubProgress(1, `AI deobfuscation planned (${proposals.length} renames across ${diffs.length} files)`);
 
+  const languages = Array.from(new Set(candidates.map((c) => c.language ?? 'java')));
+  const hasDesktopLangs = languages.some((l) => l === 'c' || l === 'js');
+
   await emitPipelineCallback(
     'pipeline:ai_deobf',
     {
       stage: 'ai_deobf',
       provider: options.config.provider,
       model: options.config.model,
+      languages,
       candidatesFound: candidates.length,
       proposalsAccepted: proposals.length,
       proposalsRejected: rejectedProposals.length,
@@ -875,6 +1224,23 @@ export async function planAiDeobfuscation(options: {
     },
     { callbackUrl: options.callbackUrl }
   );
+
+  if (hasDesktopLangs) {
+    await emitPipelineCallback(
+      'desktop:ai_deobf',
+      {
+        stage: 'desktop_ai_deobf',
+        provider: options.config.provider,
+        model: options.config.model,
+        languages,
+        candidatesFound: candidates.length,
+        proposalsAccepted: proposals.length,
+        proposalsRejected: rejectedProposals.length,
+        filesWithDiffs: diffs.length,
+      },
+      { callbackUrl: options.callbackUrl }
+    );
+  }
 
   return {
     candidates,

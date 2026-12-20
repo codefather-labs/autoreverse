@@ -1,7 +1,7 @@
 {
   "name": "autoreverse",
-  "version": "0.1.0",
-  "description": "Deterministic Linux desktop APK reverse-engineering studio targeting 1:1 functional equivalence",
+  "version": "0.2.0",
+  "description": "Deterministic multi-platform reverse-engineering studio for Android APK, Linux, Windows, macOS, and Electron applications",
   "author": "Vladislav Benkovskiy <vladyslav@codefather.dev>",
   "license": "MIT",
   "homepage": "https://github.com/codefather-labs/autoreverse",
@@ -23,6 +23,8 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "build:corpus": "tsx scripts/build-test-apks.ts",
+    "build:desktop-corpus": "tsx scripts/build-desktop-corpus.ts",
+    "verify:desktop-corpus": "tsx scripts/verify-desktop-corpus.ts",
     "benchmark": "tsx src/cli/index.ts benchmark",
     "reverse": "tsx src/cli/index.ts reverse"
   },
@@ -73,7 +75,7 @@
     "linux": {
       "icon": "assets/autoreverse-icon.png",
       "category": "Development",
-      "synopsis": "Deterministic Android APK Reverse-Engineering Studio",
+      "synopsis": "Deterministic Multi-Platform Reverse-Engineering Studio (Android, Linux, Windows, macOS, Electron)",
       "maintainer": "Vladislav Benkovskiy <vladyslav@codefather.dev>",
       "target": [
         {

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { TargetFormat, TargetPlatform } from '../desktop/inspector.js';
 import type { ManagedProjectRecord, ManagedProjectStatus, RebuildStatus } from '../workspace/project-manager.js';
 import type { SearchMatch, WorkspaceFileCategory, WorkspaceTreeNode } from '../workspace/project-explorer.js';
 
@@ -68,6 +69,20 @@ export class AutoReverseDb {
 
       CREATE INDEX IF NOT EXISTS idx_run_logs_project ON run_logs(project_id, id DESC);
     `);
+
+    // Backward-compatible v0.2.0 schema migration for existing v0.1.0 databases
+    const cols = db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>;
+    const existingCols = new Set(cols.map((c) => c.name));
+    if (!existingCols.has('target_platform')) {
+      db.exec(`ALTER TABLE projects ADD COLUMN target_platform TEXT NOT NULL DEFAULT 'android';`);
+    }
+    if (!existingCols.has('target_format')) {
+      db.exec(`ALTER TABLE projects ADD COLUMN target_format TEXT NOT NULL DEFAULT 'apk';`);
+    }
+    if (!existingCols.has('source_files_count')) {
+      db.exec(`ALTER TABLE projects ADD COLUMN source_files_count INTEGER NOT NULL DEFAULT 0;`);
+    }
+
     this.db = db;
     return db;
   }
@@ -103,6 +118,8 @@ export class AutoReverseDb {
   }
 
   private rowToRecord(row: Record<string, unknown>): ManagedProjectRecord {
+    const javaFilesCount = Number(row.java_files_count ?? 0);
+    const sourceFilesCount = Number(row.source_files_count ?? 0) || javaFilesCount;
     return {
       id: String(row.id),
       name: String(row.name),
@@ -112,7 +129,14 @@ export class AutoReverseDb {
       outputDir: String(row.output_dir),
       status: String(row.status) as ManagedProjectStatus,
       error: typeof row.error === 'string' ? row.error : undefined,
-      javaFilesCount: Number(row.java_files_count ?? 0),
+      targetPlatform: (typeof row.target_platform === 'string'
+        ? row.target_platform
+        : 'android') as TargetPlatform,
+      targetFormat: (typeof row.target_format === 'string'
+        ? row.target_format
+        : 'apk') as TargetFormat,
+      javaFilesCount,
+      sourceFilesCount,
       resourceFilesCount: Number(row.resource_files_count ?? 0),
       nativeLibsCount: Number(row.native_libs_count ?? 0),
       aiEnabled: Number(row.ai_enabled ?? 0) === 1,
@@ -146,11 +170,13 @@ export class AutoReverseDb {
     db.prepare(`
       INSERT INTO projects (
         id, name, package_name, version_name, apk_path, output_dir, status, error,
+        target_platform, target_format, source_files_count,
         java_files_count, resource_files_count, native_libs_count, ai_enabled,
         last_rebuild_status, rebuilt_apk_path, last_rebuild_error, last_rebuild_at,
         created_at, updated_at
       ) VALUES (
         ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?,
         ?, ?, ?, ?,
         ?, ?, ?, ?,
         ?, ?
@@ -163,6 +189,9 @@ export class AutoReverseDb {
         output_dir = excluded.output_dir,
         status = excluded.status,
         error = excluded.error,
+        target_platform = excluded.target_platform,
+        target_format = excluded.target_format,
+        source_files_count = excluded.source_files_count,
         java_files_count = excluded.java_files_count,
         resource_files_count = excluded.resource_files_count,
         native_libs_count = excluded.native_libs_count,
@@ -181,6 +210,9 @@ export class AutoReverseDb {
       record.outputDir,
       record.status,
       record.error ?? null,
+      record.targetPlatform ?? 'android',
+      record.targetFormat ?? 'apk',
+      record.sourceFilesCount ?? record.javaFilesCount,
       record.javaFilesCount,
       record.resourceFilesCount,
       record.nativeLibsCount,
@@ -267,7 +299,7 @@ const INDEX_IGNORED_DIRS = new Set([
   'build',
 ]);
 
-const BINARY_EXT_RE = /\.(so|png|jpg|jpeg|webp|gif|apk|dex|jar|zip|arsc|ttf|otf|woff2?|mp3|mp4|ogg|wav|bin)$/i;
+const BINARY_EXT_RE = /\.(so|dll|exe|dylib|asar|deb|appimage|png|jpg|jpeg|webp|gif|apk|dex|jar|zip|arsc|ttf|otf|woff2?|mp3|mp4|ogg|wav|bin)$/i;
 
 /**
  * Per-workspace SQLite file & FTS5 search index (`.autoreverse/workspace.db`).

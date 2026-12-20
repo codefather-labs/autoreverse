@@ -2,7 +2,9 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { DesktopPipelineReport } from '../../src/core/desktop/desktop-pipeline.js';
 import type { ReversePipelineResult } from '../../src/core/pipeline/orchestrator.js';
 import {
   ProjectManager,
@@ -166,5 +168,144 @@ describe('ProjectManager integration (mocked batch queue + error isolation + reb
       'pipeline:batch_complete',
       'pipeline:project_rebuilt',
     ]);
+  });
+
+  it('migrates legacy v0.1.0 SQLite DB cleanly and routes mixed APK + Desktop targets in enqueueBatch', async () => {
+    const root = await makeTempDir('autoreverse-pm-v020-');
+    const dbPath = path.join(root, 'autoreverse.db');
+    const projectsRootDir = path.join(root, 'projects');
+
+    // Create a legacy v0.1.0 SQLite table WITHOUT target_platform / target_format / source_files_count
+    const legacyDb = new DatabaseSync(dbPath);
+    legacyDb.exec(`
+      CREATE TABLE projects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        package_name TEXT NOT NULL,
+        version_name TEXT NOT NULL,
+        apk_path TEXT NOT NULL,
+        output_dir TEXT NOT NULL,
+        status TEXT NOT NULL,
+        error TEXT,
+        java_files_count INTEGER NOT NULL DEFAULT 0,
+        resource_files_count INTEGER NOT NULL DEFAULT 0,
+        native_libs_count INTEGER NOT NULL DEFAULT 0,
+        ai_enabled INTEGER NOT NULL DEFAULT 0,
+        last_rebuild_status TEXT NOT NULL DEFAULT 'none',
+        rebuilt_apk_path TEXT,
+        last_rebuild_error TEXT,
+        last_rebuild_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO projects (
+        id, name, package_name, version_name, apk_path, output_dir, status,
+        java_files_count, resource_files_count, native_libs_count, ai_enabled,
+        last_rebuild_status, created_at, updated_at
+      ) VALUES (
+        'legacy-1', 'old-app', 'com.legacy.app', '1.0', '/old.apk', '/old-out', 'ready',
+        12, 4, 1, 0, 'none', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+      );
+    `);
+    legacyDb.close();
+
+    let androidCalls = 0;
+    let desktopCalls = 0;
+
+    const pm = new ProjectManager({
+      dbPath,
+      projectsRootDir,
+      ensureTools: async () => {},
+      pipelineRunner: async (opts) => {
+        androidCalls += 1;
+        return {
+          apkPath: opts.apkPath,
+          outputDir: opts.outputDir,
+          aiEnabled: false,
+          durationMs: 10,
+          inspection: { nativeLibs: [] },
+          decompile: { javaFilesCount: 3, resourceFilesCount: 2 },
+          reconstruct: {
+            manifestSummary: { packageName: 'com.new.apk', versionName: '2.0' },
+          },
+        } as unknown as ReversePipelineResult;
+      },
+      desktopPipelineRunner: async (opts) => {
+        desktopCalls += 1;
+        return {
+          targetPath: opts.targetPath,
+          outputDir: opts.outputDir,
+          platform: 'windows',
+          format: 'pe-exe',
+          displayName: 'tool.exe',
+          durationMs: 15,
+          inspection: {
+            targetPath: opts.targetPath,
+            fileName: 'tool.exe',
+            displayName: 'tool.exe',
+            platform: 'windows',
+            format: 'pe-exe',
+            isDirectory: false,
+            sizeBytes: 1024,
+            sha256: 'abc',
+            architectures: ['x86_64'],
+            isElectron: false,
+            isDotNet: false,
+            hasNativeBinaries: true,
+            embeddedAsarPaths: [],
+            discoveredBinaries: [opts.targetPath],
+            sampleStrings: [],
+            warnings: [],
+          },
+          unpack: {
+            nativeBinariesCount: 1,
+            asarArchivesCount: 0,
+            extractedFilesCount: 0,
+            hasInfoPlist: false,
+          },
+          nativeResults: [{ ghidraUsed: true, decompiledFunctions: [] }] as unknown as DesktopPipelineReport['nativeResults'],
+          dotnetResults: [],
+          electronFilesCount: 0,
+          deobf: {
+            cFilesProcessed: 1,
+            cTypesNormalized: 4,
+            cFunctionsRenamed: [],
+            cParamsCleaned: 2,
+            jsFilesProcessed: 0,
+            jsEscapesDecoded: 0,
+            jsStringArraysResolved: 0,
+            jsConcatenationsFolded: 0,
+            jsBracketsNormalized: 0,
+            jsFilesFormatted: 0,
+          },
+          sourceFilesCount: 2,
+          workspaceDbPath: path.join(opts.outputDir, '.autoreverse', 'workspace.db'),
+          warnings: [],
+        };
+      },
+    });
+
+    // Verify legacy row migrated seamlessly with default android/apk metadata
+    const legacy = await pm.getProject('legacy-1');
+    expect(legacy?.targetPlatform).toBe('android');
+    expect(legacy?.targetFormat).toBe('apk');
+    expect(legacy?.sourceFilesCount).toBe(12);
+
+    // Enqueue mixed Android .apk + Windows .exe batch
+    const { snapshot, projects } = await pm.enqueueBatch([
+      path.join(root, 'mobile.apk'),
+      path.join(root, 'tool.exe'),
+    ]);
+
+    expect(androidCalls).toBe(1);
+    expect(desktopCalls).toBe(1);
+    expect(snapshot.completed).toBe(2);
+
+    const winProj = projects.find((p) => p.targetPlatform === 'windows')!;
+    expect(winProj.targetFormat).toBe('pe-exe');
+    expect(winProj.sourceFilesCount).toBe(2);
+    expect(winProj.status).toBe('ready');
+
+    pm.close();
   });
 });

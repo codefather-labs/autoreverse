@@ -1,11 +1,17 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  applyAiDeobfuscationPreview,
+  planAiDeobfuscation,
+} from '../core/ai/deobfuscator.js';
+import {
   formatBenchmarkMarkdown,
   runCorpusBenchmark,
 } from '../core/benchmark/fidelity.js';
+import { runDesktopReversePipeline } from '../core/desktop/desktop-pipeline.js';
 import { AutoReversePipeline } from '../core/pipeline/orchestrator.js';
 import { ToolManager } from '../core/tools/tool-manager.js';
+import { isAndroidApkPath } from '../core/workspace/project-manager.js';
 
 async function main() {
   const [, , cmd, ...args] = process.argv;
@@ -34,34 +40,69 @@ async function main() {
   }
 
   if (cmd === 'reverse') {
-    const apkArg = args[0];
-    const outArg = args[1] ?? path.resolve(process.cwd(), '.autoreverse-tmp', 'reversed-output');
-    if (!apkArg) {
-      console.error('Usage: npm run reverse -- <path/to/app.apk> [outputDir] [--ai-ollama <model>]');
+    const targetArg = args[0];
+    const outArg = args[1] && !args[1].startsWith('--')
+      ? args[1]
+      : path.resolve(process.cwd(), '.autoreverse-tmp', 'reversed-output');
+    if (!targetArg) {
+      console.error(
+        'Usage: npm run reverse -- <target.(apk|exe|dll|so|dylib|asar|deb|AppImage|app|elf)> [outputDir] [--ai-ollama <model>]'
+      );
       process.exit(1);
     }
     const aiIdx = args.indexOf('--ai-ollama');
     const aiModel = aiIdx >= 0 ? args[aiIdx + 1] : undefined;
+    const resolvedTarget = path.resolve(targetArg);
+    const resolvedOut = path.resolve(outArg);
 
-    const tm = new ToolManager();
-    await tm.ensureManagedTools();
+    if (isAndroidApkPath(resolvedTarget)) {
+      const tm = new ToolManager();
+      await tm.ensureManagedTools();
 
-    const pipeline = new AutoReversePipeline();
-    const res = await pipeline.run({
-      apkPath: path.resolve(apkArg),
-      outputDir: path.resolve(outArg),
-      ai: aiModel
-        ? { enabled: true, provider: 'ollama', model: aiModel, autoApply: true }
-        : { enabled: false },
+      const pipeline = new AutoReversePipeline();
+      const res = await pipeline.run({
+        apkPath: resolvedTarget,
+        outputDir: resolvedOut,
+        ai: aiModel
+          ? { enabled: true, provider: 'ollama', model: aiModel, autoApply: true }
+          : { enabled: false },
+        onLog: (l) => console.log(l),
+      });
+      console.log(
+        `Done in ${res.durationMs}ms -> ${res.outputDir} (platform=android, java=${res.decompile.javaFilesCount}, res=${res.decompile.resourceFilesCount}, ai=${res.aiEnabled})`
+      );
+      return;
+    }
+
+    // Desktop binary / bundle / ASAR auto-detected path
+    const desktopRes = await runDesktopReversePipeline({
+      targetPath: resolvedTarget,
+      outputDir: resolvedOut,
       onLog: (l) => console.log(l),
     });
+
+    let aiApplied = false;
+    if (aiModel) {
+      const preview = await planAiDeobfuscation({
+        projectDir: resolvedOut,
+        config: { provider: 'ollama', model: aiModel },
+        onLog: (l) => console.log(l),
+      });
+      if (preview.diffs.length > 0) {
+        await applyAiDeobfuscationPreview(resolvedOut, preview);
+        aiApplied = true;
+      }
+    }
+
     console.log(
-      `Done in ${res.durationMs}ms -> ${res.outputDir} (java=${res.decompile.javaFilesCount}, res=${res.decompile.resourceFilesCount}, ai=${res.aiEnabled})`
+      `Done in ${desktopRes.durationMs}ms -> ${desktopRes.outputDir} (platform=${desktopRes.platform}, format=${desktopRes.format}, sources=${desktopRes.sourceFilesCount}, ai=${aiApplied})`
     );
     return;
   }
 
-  console.log('AutoReverse CLI\nCommands:\n  benchmark\n  reverse <apk> [outputDir] [--ai-ollama <model>]');
+  console.log(
+    'AutoReverse CLI\nCommands:\n  benchmark\n  reverse <apk|exe|dll|so|dylib|asar|deb|AppImage|app|elf> [outputDir] [--ai-ollama <model>]'
+  );
 }
 
 main().catch((err) => {
