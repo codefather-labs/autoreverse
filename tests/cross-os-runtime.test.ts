@@ -7,6 +7,7 @@ import {
   resolveRuntimeWasmPath,
 } from '../src/core/ast/tree-sitter-loader.js';
 import { resolveDefaultGhidraScriptDir } from '../src/core/native/ghidra-runner.js';
+import { parseDarwinVmStatAvailableMb } from '../src/core/process/memory-budget.js';
 import {
   buildWindowsCmdCommandLine,
   resolveSpawnSpec,
@@ -196,5 +197,20 @@ describe('cross-OS ToolManager default dirs, PATHEXT & mocked OS layouts', () =>
     expect(resolveRuntimeWasmPath()).toBe(path.join(tsDir, 'tree-sitter.wasm'));
     expect(resolveGrammarWasmPath('c')).toBe(path.join(grammarsDir, 'tree-sitter-c.wasm'));
     expect(resolveDefaultGhidraScriptDir()).toBe(ghidraScriptDir);
+  });
+
+  it('parses macOS Apple Silicon vm_stat reclaimable RAM (16384-byte pages)', () => {
+    const sample = [
+      'Mach Virtual Memory Statistics: (page size of 16384 bytes)',
+      'Pages free:                              270002.',
+      'Pages active:                            332385.',
+      'Pages inactive:                          313689.',
+      'Pages speculative:                        17796.',
+      'Pages wired down:                         78804.',
+      'Pages purgeable:                           1352.',
+    ].join('\n');
+    const availMb = parseDarwinVmStatAvailableMb(sample);
+    // (270002 + 313689 + 17796 + 1352) * 16384 / (1024 * 1024) = 9419.35 MB
+    expect(availMb).toBe(9419);
   });
 });

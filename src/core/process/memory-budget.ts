@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fsSync from 'node:fs';
 import os from 'node:os';
 
@@ -15,8 +16,34 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /**
- * Reads real available Linux RAM from `/proc/meminfo` (`MemAvailable`),
- * falling back to `os.freemem()` on non-Linux systems.
+ * Parses macOS `vm_stat` output into reclaimable + free available RAM in MB
+ * (`Pages free` + `Pages inactive` + `Pages speculative` + `Pages purgeable`).
+ */
+export function parseDarwinVmStatAvailableMb(output: string): number | undefined {
+  const pageSizeMatch = output.match(/page size of (\d+) bytes/i);
+  const pageSize = pageSizeMatch ? Number.parseInt(pageSizeMatch[1], 10) : 4096;
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return undefined;
+
+  const readPages = (label: string): number => {
+    const m = output.match(new RegExp(`^${label}:\\s+(\\d+)\\.?`, 'mi'));
+    return m ? Number.parseInt(m[1], 10) : 0;
+  };
+
+  const free = readPages('Pages free');
+  const inactive = readPages('Pages inactive');
+  const speculative = readPages('Pages speculative');
+  const purgeable = readPages('Pages purgeable');
+  const totalPages = free + inactive + speculative + purgeable;
+  if (totalPages <= 0) return undefined;
+
+  return Math.max(256, Math.floor((totalPages * pageSize) / (1024 * 1024)));
+}
+
+/**
+ * Reads real available RAM:
+ * - Linux: `/proc/meminfo` (`MemAvailable`)
+ * - macOS: `vm_stat` (free + inactive + speculative + purgeable pages)
+ * - Other OSes / fallback: `os.freemem()`
  */
 export function readAvailableRamMb(): { totalRamMb: number; availableRamMb: number } {
   const totalRamMb = Math.max(512, Math.floor(os.totalmem() / (1024 * 1024)));
@@ -27,6 +54,16 @@ export function readAvailableRamMb(): { totalRamMb: number; availableRamMb: numb
       if (availKb) {
         const availableRamMb = Math.max(256, Math.floor(Number.parseInt(availKb, 10) / 1024));
         return { totalRamMb, availableRamMb };
+      }
+    } else if (process.platform === 'darwin') {
+      const vmOut = execFileSync('vm_stat', [], {
+        encoding: 'utf8',
+        timeout: 1500,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const parsed = parseDarwinVmStatAvailableMb(vmOut);
+      if (parsed !== undefined) {
+        return { totalRamMb, availableRamMb: Math.min(totalRamMb, parsed) };
       }
     }
   } catch {
