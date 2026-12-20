@@ -4,6 +4,20 @@ All notable changes to **AutoReverse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-20
+
+### Added
+- **Native macOS Support (`arm64` Apple Silicon & `x64` Intel) & Tri-OS GitHub Release Pipeline:**
+  - Added multi-resolution macOS icon (`assets/autoreverse-icon.icns`, built natively via `sips` + `iconutil`) and self-contained standalone CLI wrapper (`scripts/mac/autoreverse-cli.sh`, bundled at `AutoReverse.app/Contents/Resources/autoreverse-cli.sh`).
+  - Fixed macOS `ToolManager` runtime detection (`src/core/tools/tool-manager.ts`) to reject Apple's non-zero `/usr/bin/java` stub (`"Unable to locate a Java Runtime"`) and auto-discover Homebrew OpenJDK, `/Library/Java/JavaVirtualMachines`, `~/Applications`, and Homebrew Caskroom Ghidra.
+  - Added macOS `vm_stat` reclaimable RAM detection (`parseDarwinVmStatAvailableMb` in `src/core/process/memory-budget.ts`) supporting Apple Silicon 16 KiB pages so JADX/Ghidra heap budgets are never starved by `os.freemem()`.
+  - Added `macos-latest` to `.github/workflows/ci.yml` and `build-macos` (building & smoke-testing `.dmg` + `.zip` for `arm64` & `x64`) to `.github/workflows/release.yml`, publishing Linux + Windows + macOS packages with unified `SHA256SUMS.txt` on every `v*.*.*` tag.
+- **Native C/C++ MSVC/PE Decompilation Fidelity Upgrade & Windows 11 1:1 Benchmark:**
+  - Upgraded `scripts/ghidra/ExportDecompiledC.java` with `opts.grabFromProgram()`, `[CRT]` tagging & lowest-priority deprioritization, read-only `.rdata`/`.rodata` string pointer resolution (`&DAT_<hex>` / raw `0x<hex>` → `"..."`), and bounded `FillOutStructureHelper` + `HighFunctionDBUtil` stack/pointer struct recovery.
+  - Upgraded `src/core/desktop/c-splitter.ts`, `c-deobfuscator.ts`, and `desktop-pipeline.ts` with strict C-only forward-declaration header sanitization (`include/<bin>.h` passes MSVC `cl.exe /Zs` with 0 errors), quarantined `crt_runtime.c`, and `sbyte -> int8_t` + Win32 compat typedefs.
+  - Added MSVC RTTI `ClassName::vftable` C++ class extraction into `src/core/ast/symbol-table.ts` (`type#<hash>`, `rtti:<ClassName>` cues) and `src/cli/index.ts`.
+  - Added 3 complex Windows C/C++/C# benchmark targets (`test-corpus-windows/`), automated 1:1 AST/token evaluator (`scripts/evaluate-windows-1to1.ts`), and Before/After live Windows 11 report (`docs/windows-1to1-benchmark.md`): C strings `53.9% → 100%`, C++ strings `60% → 100%`, 5/5 RTTI C++ classes indexed, C# `100%` byte-for-byte 1:1 round-trip PASS.
+
 ## [0.4.0] - 2026-12-20
 
 ### Added

@@ -94,7 +94,7 @@ describe('standalone packaged CLI + GUI dispatch and multi-OS packaging config',
     expect(parsed.symbols.some((s) => s.canonicalName === 'add_numbers')).toBe(true);
   });
 
-  it('bundles valid multi-resolution Windows ICO and multi-OS electron-builder targets', async () => {
+  it('bundles valid multi-resolution Windows ICO, macOS ICNS, and multi-OS electron-builder targets', async () => {
     const repoRoot = path.resolve(process.cwd());
     const ico = await fs.readFile(path.join(repoRoot, 'assets', 'autoreverse-icon.ico'));
     // ICO header: reserved=0x0000, type=0x0001, count>=4
@@ -102,17 +102,21 @@ describe('standalone packaged CLI + GUI dispatch and multi-OS packaging config',
     expect(ico.readUInt16LE(2)).toBe(1);
     expect(ico.readUInt16LE(4)).toBeGreaterThanOrEqual(4);
 
+    const icns = await fs.readFile(path.join(repoRoot, 'assets', 'autoreverse-icon.icns'));
+    expect(icns.subarray(0, 4).toString('ascii')).toBe('icns');
+    expect(icns.length).toBeGreaterThan(10_000);
+
     const pkg = JSON.parse(await fs.readFile(path.join(repoRoot, 'package.json'), 'utf8')) as {
       version?: string;
       scripts?: Record<string, string>;
       build?: {
         win?: { icon?: string; target?: Array<{ target: string }> };
-        mac?: { target?: Array<{ target: string }> };
+        mac?: { icon?: string; target?: Array<{ target: string }> };
         nsis?: { oneClick?: boolean };
       };
     };
 
-    expect(pkg.version).toBe('0.4.0');
+    expect(pkg.version).toBe('0.5.0');
     expect(pkg.scripts?.['package:win']).toContain('--win');
     expect(pkg.scripts?.['package:mac']).toContain('--mac');
     expect(pkg.build?.win?.icon).toBe('assets/autoreverse-icon.ico');
@@ -120,6 +124,7 @@ describe('standalone packaged CLI + GUI dispatch and multi-OS packaging config',
       expect.arrayContaining(['nsis', 'zip'])
     );
     expect(pkg.build?.nsis?.oneClick).toBe(false);
+    expect(pkg.build?.mac?.icon).toBe('assets/autoreverse-icon.icns');
     expect(pkg.build?.mac?.target?.map((t) => t.target)).toEqual(
       expect.arrayContaining(['dmg', 'zip'])
     );

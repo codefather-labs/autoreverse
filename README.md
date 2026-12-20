@@ -19,7 +19,7 @@
 
 ---
 
-**AutoReverse** is an open-source cross-platform desktop application (**Linux & Windows**, macOS-ready — **Electron 36 + React 19 + TypeScript + Monaco Editor**) and standalone CLI suite that reconstructs **Android `.apk`** and **desktop binaries/bundles** (**Linux ELF/`.deb`/`.AppImage`**, **Windows PE32/PE32+/`.NET`**, **macOS `.app`/Mach-O/Universal Fat/`.dylib`**, and **Electron `.asar`**) into clean, browsable, deobfuscated source projects.
+**AutoReverse** is an open-source native cross-platform desktop application (**Linux, Windows & macOS** — **Electron 36 + React 19 + TypeScript + Monaco Editor**) and standalone CLI suite that reconstructs **Android `.apk`** and **desktop binaries/bundles** (**Linux ELF/`.deb`/`.AppImage`**, **Windows PE32/PE32+/`.NET`**, **macOS `.app`/Mach-O/Universal Fat/`.dylib`**, and **Electron `.asar`**) into clean, browsable, deobfuscated source projects.
 
 - **100% Deterministic Core (AI OFF by default):** Zero cloud lock-in, zero required LLM API keys. Every reverse and deterministic deobfuscation run is reproducible locally.
 - **Full Desktop & Mobile Coverage:**
@@ -92,13 +92,24 @@ Full APK file-by-file report: [docs/benchmark-report.md](docs/benchmark-report.m
 | `03-macos-app` | macOS `DemoTool.app` (Mach-O 64 + `Info.plist` + `app.asar`) | Pure-TS Mach-O/`Info.plist` + Ghidra 12.1.4 + ASAR unpacker | Embedded JS hex escapes decoded (`DemoTool:ready`) **PASS** |
 | `04-electron-asar` | Standalone Electron `.asar` | Pure-TS Chromium Pickle ASAR parser + path-traversal guard | 15 escapes + 3 string-array lookups resolved → **1:1 VM behavior PASS** |
 
+Full Windows 11 C / C++17 / C# 1:1 reverse-engineering benchmark (real MSVC 14.52 + Ghidra 12.2 + `ilspycmd` 9.1): [docs/windows-1to1-benchmark.md](docs/windows-1to1-benchmark.md).
+
 ---
 
-## Installation (Linux & Windows x64)
+## Installation (Linux, Windows & macOS)
 
 ### Option A — Prebuilt Releases ([GitHub Releases](https://github.com/codefather-labs/autoreverse/releases))
 
-Every tagged release (`v*.*.*`) automatically builds and publishes verified multi-OS packages with a unified `SHA256SUMS.txt` (macOS builds planned next):
+Every tagged release (`v*.*.*`) automatically builds and publishes verified tri-OS packages (**Linux x64, Windows x64, macOS Apple Silicon `arm64` & Intel `x64`**) with a unified `SHA256SUMS.txt`:
+
+#### macOS (`arm64` Apple Silicon & `x64` Intel)
+- **DMG Installer (`AutoReverse-*-mac-arm64.dmg` / `AutoReverse-*-mac-x64.dmg`):** Drag `AutoReverse.app` to `/Applications`.
+- **Portable Archive (`AutoReverse-*-mac-arm64.zip` / `AutoReverse-*-mac-x64.zip`):** Unzip and launch `AutoReverse.app` (GUI) or run the bundled standalone CLI directly (zero external Node.js needed):
+  ```bash
+  /Applications/AutoReverse.app/Contents/Resources/autoreverse-cli.sh tools --json
+  /Applications/AutoReverse.app/Contents/Resources/autoreverse-cli.sh reverse /path/to/MyApp.app -o ./reversed-macos
+  /Applications/AutoReverse.app/Contents/Resources/autoreverse-cli.sh symbols ./reversed-macos --kind fn
+  ```
 
 #### Windows (x64)
 - **NSIS Installer (`AutoReverse-Setup-*-x64.exe`):** Standard desktop installer with Start Menu & Desktop shortcuts plus bundled standalone CLI (`autoreverse-cli.cmd`).

@@ -100,12 +100,52 @@ jobs:
             release/AutoReverse-Setup-*.exe
             release/AutoReverse-*-win-x64.zip
 
-  # Future macOS milestone: add `build-macos` (`runs-on: macos-latest`, `npm run package:mac`,
-  # uploading `release/*.dmg` and `release/*-mac-*.zip`) and include `build-macos` in `publish-release.needs`.
+  build-macos:
+    name: Build macOS Packages (arm64 + x64)
+    runs-on: macos-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & test suite
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build & package macOS artifacts (DMG + ZIP for arm64 & x64)
+        run: npm run package:mac
+
+      - name: Smoke-test packaged standalone macOS CLI (arm64)
+        run: |
+          chmod +x release/mac-arm64/AutoReverse.app/Contents/Resources/autoreverse-cli.sh
+          ./release/mac-arm64/AutoReverse.app/Contents/Resources/autoreverse-cli.sh --version
+          ./release/mac-arm64/AutoReverse.app/Contents/Resources/autoreverse-cli.sh tools --json
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          if-no-files-found: error
+          path: |
+            release/AutoReverse-*-mac-*.dmg
+            release/AutoReverse-*-mac-*.zip
 
   publish-release:
     name: Generate Unified SHA256SUMS & Publish Release
-    needs: [build-linux, build-windows]
+    needs: [build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -125,11 +165,17 @@ jobs:
           name: release-windows-x64
           path: release-assets
 
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-macos
+          path: release-assets
+
       - name: Generate unified SHA-256 checksums
         working-directory: release-assets
         run: |
           shopt -s nullglob
-          files=(*.AppImage *.deb *.tar.gz *.exe *.zip *.dmg)
+          files=(*.AppImage *.deb *.tar.gz *.exe *.dmg *.zip)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No release artifacts found!" >&2
             exit 1
@@ -147,5 +193,6 @@ jobs:
             release-assets/*.deb
             release-assets/*.tar.gz
             release-assets/*.exe
+            release-assets/*.dmg
             release-assets/*.zip
             release-assets/SHA256SUMS.txt
