@@ -75,7 +75,8 @@
         "from": "scripts/ghidra",
         "to": "scripts/ghidra",
         "filter": [
-          "ExportDecompiledC.java"
+          "ExportDecompiledC.java",
+          "ConfigureFastAnalysis.java"
         ]
       },
       {

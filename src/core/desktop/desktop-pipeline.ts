@@ -528,6 +528,12 @@ export async function runDesktopReversePipeline(
           `Running Ghidra Headless (${i + 1}/${selectedBinaries.length}, heap ${ghidraHeapMb}M, ${(binStat.size / (1024 * 1024)).toFixed(1)} MB) on ${binary.fileName}...`
         );
 
+        const preScript =
+          (isGiantBinary || isHugeBinary) &&
+          fsSync.existsSync(path.join(scriptDir, 'ConfigureFastAnalysis.java'))
+            ? 'ConfigureFastAnalysis.java'
+            : undefined;
+
         const args = buildGhidraHeadlessArgs({
           projectDir: tempProjDir,
           projectName: `ar_desktop_${baseName}`,
@@ -535,6 +541,7 @@ export async function runDesktopReversePipeline(
           scriptDir,
           outputCPath,
           outputMetaJsonPath,
+          preScript,
           analysisTimeoutPerFileSec,
           maxFunctions,
           decompileTimeBudgetSec,

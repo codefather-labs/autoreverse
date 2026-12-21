@@ -90,6 +90,7 @@ export function buildGhidraHeadlessArgs(params: {
   scriptDir: string;
   outputCPath: string;
   outputMetaJsonPath: string;
+  preScript?: string;
   analysisTimeoutPerFileSec?: number;
   maxFunctions?: number;
   decompileTimeBudgetSec?: number;
@@ -104,9 +105,11 @@ export function buildGhidraHeadlessArgs(params: {
   if (params.analysisTimeoutPerFileSec && params.analysisTimeoutPerFileSec > 0) {
     args.push('-analysisTimeoutPerFile', String(params.analysisTimeoutPerFileSec));
   }
+  args.push('-scriptPath', params.scriptDir);
+  if (params.preScript) {
+    args.push('-preScript', params.preScript);
+  }
   args.push(
-    '-scriptPath',
-    params.scriptDir,
     '-postScript',
     'ExportDecompiledC.java',
     params.outputCPath,

@@ -579,8 +579,10 @@ public class ExportDecompiledC extends GhidraScript {
         decomp.setOptions(opts);
         decomp.openProgram(currentProgram);
 
-        // Bounded struct recovery pass on top non-CRT user functions before final export
-        Map<String, Structure> recoveredStructs = runBoundedStructRecovery(eligible, decomp, symTable);
+        // Bounded struct recovery pass on non-giant binaries (avoids triggering heavy post-script DB re-analysis on 10MB+ / 1500+ fn binaries)
+        Map<String, Structure> recoveredStructs = totalEligible <= 1500
+            ? runBoundedStructRecovery(eligible, decomp, symTable)
+            : new LinkedHashMap<>();
         if (!recoveredStructs.isEmpty()) {
             println("AutoReverse: Recovered " + recoveredStructs.size() + " struct type(s) via FillOutStructureHelper.");
         }
