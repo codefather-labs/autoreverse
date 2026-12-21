@@ -21,6 +21,7 @@ import {
   runCorpusBenchmark,
 } from '../core/benchmark/fidelity.js';
 import { runDesktopReversePipeline } from '../core/desktop/desktop-pipeline.js';
+import { rebuildReversedWorkspace } from '../core/desktop/rebuilder.js';
 import { AutoReversePipeline } from '../core/pipeline/orchestrator.js';
 import { ToolManager } from '../core/tools/tool-manager.js';
 import { isAndroidApkPath } from '../core/workspace/project-manager.js';
@@ -29,6 +30,7 @@ export const CLI_VERSION = '0.5.2';
 
 export const CLI_SUBCOMMANDS = new Set([
   'reverse',
+  'rebuild',
   'symbols',
   'tools',
   'benchmark',
@@ -328,12 +330,63 @@ export async function runCli(cliArgs: string[], io: CliIo = {}): Promise<number>
       return 0;
     }
 
+    if (cmd === 'rebuild') {
+      const wsArg = args[0];
+      if (!wsArg || wsArg.startsWith('-')) {
+        logError(
+          'Usage: autoreverse rebuild <workspaceDir> [--out <dir>] [--syntax-only] [--json] [--log-file <path>]'
+        );
+        return 1;
+      }
+      const resolvedWs = path.resolve(wsArg);
+      if (!fsSync.existsSync(resolvedWs)) {
+        logError(`Workspace not found: ${resolvedWs}`);
+        return 1;
+      }
+      const outDir = getFlagValue(args, '--out') ?? getFlagValue(args, '-o');
+      const syntaxOnly = args.includes('--syntax-only');
+      const jsonMode = args.includes('--json');
+
+      const report = await rebuildReversedWorkspace({
+        workspaceDir: resolvedWs,
+        outputDir: outDir,
+        syntaxOnly,
+        onLog: (l) => {
+          if (!jsonMode) log(l);
+        },
+      });
+
+      if (jsonMode) {
+        log(JSON.stringify(report, null, 2));
+      } else {
+        log(
+          `Rebuild finished in ${report.durationMs}ms: status=${report.overallStatus}, targets=${report.targets.length}, artifacts=${report.artifacts.length}`
+        );
+        for (const t of report.targets) {
+          log(`  - [${t.kind}] ${t.name}: ${t.status} (${t.artifacts.length} artifact(s))`);
+          for (const d of t.diagnostics) {
+            log(`      ${d}`);
+          }
+        }
+        if (report.artifacts.length > 0) {
+          log(`Artifacts:`);
+          for (const a of report.artifacts) {
+            log(`  * ${a}`);
+          }
+        }
+      }
+      return report.overallStatus === 'built' || report.overallStatus === 'partial' || (syntaxOnly && report.overallStatus === 'syntax-only')
+        ? 0
+        : 1;
+    }
+
     log(
       [
         `AutoReverse v${CLI_VERSION} CLI`,
         'Commands:',
         '  tools [--json]',
         '  reverse <apk|exe|dll|so|dylib|asar|deb|AppImage|app|elf> [-o <outputDir> | outputDir] [--ai-ollama <model>] [--no-ghidra]',
+        '  rebuild <workspaceDir> [--out <dir>] [--syntax-only] [--json]',
         '  symbols <workspaceDir> [--query <q>] [--kind fn|var|type] [--stack <hash>] [--expand <hash>] [--json]',
         '  benchmark',
       ].join('\n')

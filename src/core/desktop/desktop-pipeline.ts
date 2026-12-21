@@ -533,7 +533,12 @@ export async function runDesktopReversePipeline(
           (isGiantBinary || isHugeBinary) &&
           fsSync.existsSync(path.join(scriptDir, 'ConfigureFastAnalysis.java'))
             ? 'ConfigureFastAnalysis.java'
-            : undefined;
+            : !isGiantBinary &&
+                !isHugeBinary &&
+                !isMediumBinary &&
+                fsSync.existsSync(path.join(scriptDir, 'ConfigureAccurateAnalysis.java'))
+              ? 'ConfigureAccurateAnalysis.java'
+              : undefined;
 
         const args = buildGhidraHeadlessArgs({
           projectDir: tempProjDir,

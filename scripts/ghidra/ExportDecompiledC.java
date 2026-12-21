@@ -19,6 +19,10 @@ import ghidra.program.model.data.DataTypeComponent;
 import ghidra.program.model.data.Pointer;
 import ghidra.program.model.data.PointerDataType;
 import ghidra.program.model.data.Structure;
+import ghidra.program.model.data.Undefined;
+import ghidra.program.model.data.UnsignedIntegerDataType;
+import ghidra.program.model.data.UnsignedLongLongDataType;
+import ghidra.program.model.data.VoidDataType;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.FunctionIterator;
 import ghidra.program.model.mem.Memory;
@@ -28,6 +32,9 @@ import ghidra.program.model.pcode.HighFunctionDBUtil;
 import ghidra.program.model.pcode.HighParam;
 import ghidra.program.model.pcode.HighSymbol;
 import ghidra.program.model.pcode.LocalSymbolMap;
+import ghidra.program.model.pcode.PcodeOp;
+import ghidra.program.model.pcode.PcodeOpAST;
+import ghidra.program.model.pcode.Varnode;
 import ghidra.program.model.symbol.SourceType;
 import ghidra.program.model.symbol.SymbolTable;
 
@@ -38,6 +45,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -438,7 +446,11 @@ public class ExportDecompiledC extends GhidraScript {
             if (off > cursor) {
                 sb.append("    uint8_t _pad_").append(padIdx++).append("[").append(off - cursor).append("];\n");
             }
-            String fname = sanitizeCIdent(comp.getFieldName() != null ? comp.getFieldName() : ("field_0x" + Integer.toHexString(off)));
+            String rawFname = comp.getFieldName();
+            if (rawFname == null || rawFname.trim().isEmpty()) {
+                rawFname = comp.getDefaultFieldName();
+            }
+            String fname = sanitizeCIdent(rawFname != null ? rawFname : ("field_0x" + Integer.toHexString(off)));
             String ctype = mapFieldTypeToC(comp.getDataType(), len);
             if ("uint8_t".equals(ctype) && len > 1 && !(comp.getDataType() instanceof Pointer)) {
                 sb.append("    uint8_t ").append(fname).append("[").append(len).append("];\n");
@@ -513,6 +525,74 @@ public class ExportDecompiledC extends GhidraScript {
         return recovered;
     }
 
+    /**
+     * Propagates missing return types from call sites where a caller clearly consumes
+     * a callee's return value (e.g. `uVar12 = FUN_00101180(...)`) while Ghidra's DB
+     * still has the callee typed as `void`.
+     */
+    private int propagateCallerReturnTypes(
+        List<Function> candidates,
+        DecompInterface decomp,
+        SymbolTable symTable
+    ) {
+        int updated = 0;
+        long t0 = System.currentTimeMillis();
+        int inspected = 0;
+
+        for (Function fn : candidates) {
+            if (monitor.isCancelled()) break;
+            if (inspected >= MAX_STRUCT_RECOVERY_FUNCS) break;
+            if (System.currentTimeMillis() - t0 >= 12_000L) break;
+
+            boolean isJni = fn.getName().startsWith("Java_") || fn.getName().equals("JNI_OnLoad");
+            boolean isExported = symTable.isExternalEntryPoint(fn.getEntryPoint());
+            if (isCrtOrRuntimeHelper(fn, isJni, isExported)) continue;
+            inspected++;
+
+            try {
+                DecompileResults res = decomp.decompileFunction(fn, 8, monitor);
+                if (res == null || !res.decompileCompleted()) continue;
+                HighFunction hf = res.getHighFunction();
+                if (hf == null) continue;
+
+                Iterator<PcodeOpAST> ops = hf.getPcodeOps();
+                while (ops.hasNext()) {
+                    PcodeOpAST op = ops.next();
+                    if (op.getOpcode() != PcodeOp.CALL) continue;
+                    Varnode out = op.getOutput();
+                    if (out == null || out.getSize() <= 0) continue;
+                    Varnode targetVn = op.getInput(0);
+                    if (targetVn == null || !targetVn.isAddress()) continue;
+
+                    Function callee = currentProgram.getFunctionManager().getFunctionAt(targetVn.getAddress());
+                    if (callee == null || callee.isExternal() || callee.isThunk()) continue;
+                    DataType existingRet = callee.getReturnType();
+                    if (!(existingRet instanceof VoidDataType) && !Undefined.isUndefined(existingRet)) {
+                        continue;
+                    }
+
+                    DataType inferredDt = null;
+                    if (out.getHigh() != null) {
+                        DataType candidateDt = out.getHigh().getDataType();
+                        if (candidateDt != null && !(candidateDt instanceof VoidDataType) && !Undefined.isUndefined(candidateDt)) {
+                            inferredDt = candidateDt;
+                        }
+                    }
+                    if (inferredDt == null) {
+                        inferredDt = out.getSize() <= 4
+                            ? UnsignedIntegerDataType.dataType
+                            : UnsignedLongLongDataType.dataType;
+                    }
+                    callee.setReturnType(inferredDt, SourceType.USER_DEFINED);
+                    updated++;
+                }
+            } catch (Throwable ignored) {
+                // Best-effort call-site return type propagation
+            }
+        }
+        return updated;
+    }
+
     @Override
     protected void run() throws Exception {
         String[] args = getScriptArgs();
@@ -579,12 +659,58 @@ public class ExportDecompiledC extends GhidraScript {
         decomp.setOptions(opts);
         decomp.openProgram(currentProgram);
 
+        // Recover true `main` function name on stripped ELF binaries via `_start`/`entry` -> `__libc_start_main(FUN_xxxx, ...)`
+        boolean hasMainSymbol = false;
+        for (Function fn : eligible) {
+            if ("main".equals(fn.getName())) {
+                hasMainSymbol = true;
+                break;
+            }
+        }
+        if (!hasMainSymbol) {
+            for (Function fn : eligible) {
+                if (!"entry".equals(fn.getName())) continue;
+                try {
+                    DecompileResults entryRes = decomp.decompileFunction(fn, 10, monitor);
+                    if (entryRes != null && entryRes.decompileCompleted() && entryRes.getDecompiledFunction() != null) {
+                        String entryC = entryRes.getDecompiledFunction().getC();
+                        if (entryC != null && entryC.contains("__libc_start_main")) {
+                            Matcher mainMatcher = Pattern.compile("__libc_start_main\\s*\\(\\s*(FUN_[0-9a-fA-F]+)").matcher(entryC);
+                            if (mainMatcher.find()) {
+                                String targetFunName = mainMatcher.group(1);
+                                for (Function cand : eligible) {
+                                    if (targetFunName.equals(cand.getName())) {
+                                        cand.setName("main", SourceType.ANALYSIS);
+                                        println("AutoReverse: Recovered stripped main() symbol from __libc_start_main -> " + targetFunName + " @ " + cand.getEntryPoint());
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // Best-effort stripped main recovery
+                }
+                break;
+            }
+        }
+
         // Bounded struct recovery pass on non-giant binaries (avoids triggering heavy post-script DB re-analysis on 10MB+ / 1500+ fn binaries)
         Map<String, Structure> recoveredStructs = totalEligible <= 1500
             ? runBoundedStructRecovery(eligible, decomp, symTable)
             : new LinkedHashMap<>();
         if (!recoveredStructs.isEmpty()) {
             println("AutoReverse: Recovered " + recoveredStructs.size() + " struct type(s) via FillOutStructureHelper.");
+        }
+
+        // Propagate call-site return types for small/medium binaries when a callee was still typed void/undefined
+        if (totalEligible <= 500) {
+            int retUpdated = propagateCallerReturnTypes(eligible, decomp, symTable);
+            if (retUpdated > 0) {
+                println("AutoReverse: Propagated " + retUpdated + " callee return type(s) from call sites.");
+                decomp.closeProgram();
+                decomp.openProgram(currentProgram);
+            }
         }
 
         List<String> forwardDecls = new ArrayList<>();

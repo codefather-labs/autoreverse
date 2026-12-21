@@ -154,6 +154,7 @@ Every tagged release (`v*.*.*`) publishes verified packages for **macOS, Windows
   ```bash
   /Applications/AutoReverse.app/Contents/Resources/autoreverse-cli.sh tools --json
   /Applications/AutoReverse.app/Contents/Resources/autoreverse-cli.sh reverse /path/to/MyApp.app -o ./reversed-macos
+  /Applications/AutoReverse.app/Contents/Resources/autoreverse-cli.sh rebuild ./reversed-macos
   /Applications/AutoReverse.app/Contents/Resources/autoreverse-cli.sh symbols ./reversed-macos --kind fn
   ```
 
@@ -163,6 +164,7 @@ Every tagged release (`v*.*.*`) publishes verified packages for **macOS, Windows
   ```powershell
   .\autoreverse-cli.cmd tools --json
   .\autoreverse-cli.cmd reverse C:\path\to\program.exe -o C:\path\to\output
+  .\autoreverse-cli.cmd rebuild C:\path\to\output
   .\autoreverse-cli.cmd symbols C:\path\to\output --query ThresholdRule --kind type
   ```
 

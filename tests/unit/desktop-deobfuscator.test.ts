@@ -169,4 +169,41 @@ uint64_t FUN_140005d00(void) {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('preserves main(), neutralizes in_FS_OFFSET stack canary derefs, and emits cross-compiler CMake compat flags', () => {
+    const rawC = `/* AutoReverse — Decompiled */
+#include "ghidra_types.h"
+
+undefined8 main(void);
+
+undefined8 main(void) {
+  long in_FS_OFFSET;
+  long local_40;
+  local_40 = *(long *)(in_FS_OFFSET + 0x28);
+  printf("hello world\\n");
+  if (local_40 == *(long *)(in_FS_OFFSET + 0x28)) {
+    return 0;
+  }
+  __stack_chk_fail();
+}
+`;
+    const res = deobfuscateCSource(rawC);
+    expect(res.code).toContain('int main(void);');
+    expect(res.code).toContain('int main(void) {');
+    expect(res.code).not.toContain('*(long *)(in_FS_OFFSET + 0x28)');
+    expect(res.code).toContain('long in_FS_OFFSET = 0;');
+    expect(res.code).toContain('0L /* stack canary */');
+
+    const header = generateGhidraTypesHeader();
+    expect(header).toContain('__stack_chk_fail');
+    expect(header).toContain('CONCAT17');
+    expect(header).toContain('CARRY4');
+
+    const cmake = generateDesktopCMakeLists({
+      projectName: 'FsmTest',
+      targets: [{ name: 'fsm_engine', sourcePath: 'src/native/fsm_engine.c', isLibrary: false }],
+    });
+    expect(cmake).toContain('-Wno-int-conversion');
+    expect(cmake).toContain('/wd4047');
+  });
 });

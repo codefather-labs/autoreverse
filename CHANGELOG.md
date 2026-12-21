@@ -4,6 +4,23 @@ All notable changes to **AutoReverse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Cross-Platform Workspace Rebuilder (`autoreverse rebuild <workspaceDir>` in `src/core/desktop/rebuilder.ts`):**
+  - Auto-detects and rebuilds reversed workspaces back into binaries/archives across **C/CMake** (`cmake --build` under GCC/Clang/MSVC with automatic per-unit syntax-only fallback `-fsyntax-only` / `cl.exe /Zs` when giant apps require external SDKs), **.NET C#** (`dotnet build -c Release`), and **Electron `.asar`** (pure-TypeScript spec-compliant ASAR packer with zero external CLI dependencies).
+  - Writes structured `.autoreverse/rebuild-report.json` with exact artifact paths, syntax-check pass counts, and linker diagnostics.
+- **High-Accuracy Small/Medium Binary Pre-Script (`scripts/ghidra/ConfigureAccurateAnalysis.java`):**
+  - Enables Ghidra's `Decompiler Parameter ID` analyzer on binaries `<= 2 MB` (while preserving `ConfigureFastAnalysis.java` on `> 8 MB` giant binaries).
+- **Telegram Desktop MTProto Core Benchmark (`test-corpus-telegram/mtproto_ige_bench.c`):**
+  - Portable C11 benchmark derived from `telegramdesktop/tdesktop` (`mtproto_auth_key.cpp`: IGE block chaining, `XorBytes`, `AddToCounter`, SHA-256 `msg_key`/`auth_key_id`, TL framing + CRC32).
+
+### Fixed
+- **Ghidra Decompiled C Compilability (`scripts/ghidra/ExportDecompiledC.java`, `src/core/desktop/c-deobfuscator.ts`):**
+  - Fixed recovered struct field names to use `comp.getDefaultFieldName()` (`field0_0x0`, `field1_0x8`) matching Ghidra's C decompiler verbatim.
+  - Added stripped ELF `main()` recovery from `_start` -> `__libc_start_main(FUN_xxxx, ...)` and call-site return-type propagation (`propagateCallerReturnTypes`) for small/medium binaries when Ghidra left a callee typed as `void`/`undefined`.
+  - Neutralized non-portable `*(long *)(in_FS_OFFSET + 0x28)` stack-canary dereferences, normalized `main()` return type to `int`, added `undefined3/5/6/7`, `CONCAT17`/`CARRY4`/`SCARRY4`/`SBORROW4` + `__stack_chk_fail` to `ghidra_types.h`, and emitted GCC 14/15 + Clang + MSVC compat flags in `CMakeLists.txt`.
+
 ## [0.5.2] - 2026-12-21
 
 ### Fixed

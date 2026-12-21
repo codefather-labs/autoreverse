@@ -377,6 +377,23 @@ export function deobfuscateCSource(source: string): CDeobfuscationResult {
     paramsCleaned = paramStep.count;
   }
 
+  // 5. Neutralize non-portable Ghidra stack-canary dereferences (`*(long *)(in_FS_OFFSET + 0x28)`)
+  // so recompiled C never dereferences an uninitialized local `in_FS_OFFSET` variable.
+  code = code.replace(
+    /\*\(\s*(?:unsigned\s+long|long|ulong|uint64_t|int64_t|uint32_t|int)\s*\*\s*\)\(\s*in_[FG]S_OFFSET\s*\+\s*0x(?:28|14)\s*\)/g,
+    '0L /* stack canary */'
+  );
+  code = code.replace(
+    /\b((?:unsigned\s+long|long|ulong|uint64_t|int64_t)\s+in_[FG]S_OFFSET)\s*;/g,
+    '$1 = 0;'
+  );
+
+  // 6. Ensure recovered `main` uses standard C `int` return type
+  code = code.replace(
+    /^(\s*)(?:uint64_t|uint32_t|int64_t|ulong|long)\s+(main\s*\()/gm,
+    '$1int $2'
+  );
+
   return {
     code,
     typesNormalized,
@@ -405,7 +422,11 @@ export function generateGhidraTypesHeader(): string {
 typedef uint8_t  undefined;
 typedef uint8_t  undefined1;
 typedef uint16_t undefined2;
+typedef uint32_t undefined3;
 typedef uint32_t undefined4;
+typedef uint64_t undefined5;
+typedef uint64_t undefined6;
+typedef uint64_t undefined7;
 typedef uint64_t undefined8;
 typedef uint8_t  byte;
 typedef int8_t   sbyte;
@@ -453,11 +474,23 @@ typedef uintptr_t ULONG_PTR;
 #define CONCAT44(hi, lo) ((((uint64_t)(uint32_t)(hi)) << 32) | ((uint64_t)(uint32_t)(lo)))
 #define CONCAT31(hi, lo) ((((uint32_t)(hi)) << 8) | ((uint32_t)(uint8_t)(lo)))
 #define CONCAT22(hi, lo) ((((uint32_t)(uint16_t)(hi)) << 16) | ((uint32_t)(uint16_t)(lo)))
+#define CONCAT17(hi, lo) ((((uint64_t)(uint8_t)(hi)) << 56) | (((uint64_t)(lo)) & 0x00ffffffffffffffULL))
 #define SUB84(val, off)  ((uint32_t)(((uint64_t)(val)) >> ((off) * 8)))
+#define SUB81(val, off)  ((uint8_t)(((uint64_t)(val)) >> ((off) * 8)))
 #define SUB42(val, off)  ((uint16_t)(((uint32_t)(val)) >> ((off) * 8)))
 #define SUB41(val, off)  ((uint8_t)(((uint32_t)(val)) >> ((off) * 8)))
 #define ZEXT48(val)      ((uint64_t)(uint32_t)(val))
 #define SEXT48(val)      ((int64_t)(int32_t)(val))
+#define CARRY4(a, b)     (((uint32_t)(a) + (uint32_t)(b)) < (uint32_t)(a))
+#define CARRY8(a, b)     (((uint64_t)(a) + (uint64_t)(b)) < (uint64_t)(a))
+#define SCARRY4(a, b)    ((((int32_t)(a) > 0) && ((int32_t)(b) > 0) && ((int32_t)((uint32_t)(a) + (uint32_t)(b)) < 0)) || (((int32_t)(a) < 0) && ((int32_t)(b) < 0) && ((int32_t)((uint32_t)(a) + (uint32_t)(b)) >= 0)))
+#define SBORROW4(a, b)   ((((int32_t)(a) >= 0) && ((int32_t)(b) < 0) && ((int32_t)((uint32_t)(a) - (uint32_t)(b)) < 0)) || (((int32_t)(a) < 0) && ((int32_t)(b) >= 0) && ((int32_t)((uint32_t)(a) - (uint32_t)(b)) >= 0)))
+
+#if defined(__GLIBC__)
+extern void __stack_chk_fail(void);
+#else
+static inline void __stack_chk_fail(void) { abort(); }
+#endif
 
 #endif /* AUTOREVERSE_GHIDRA_TYPES_H */
 `;
@@ -478,6 +511,11 @@ export function generateDesktopCMakeLists(params: {
     '',
     'set(CMAKE_C_STANDARD 11)',
     'include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)',
+    'if(MSVC)',
+    '  add_compile_options(/wd4047 /wd4024 /wd4133 /wd4142 /wd4013)',
+    'else()',
+    '  add_compile_options(-Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-builtin-declaration-mismatch)',
+    'endif()',
     '',
   ];
 
