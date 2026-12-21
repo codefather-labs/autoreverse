@@ -144,6 +144,81 @@ export function generateCMakeLists(
   return lines.join('\n');
 }
 
+export function resolveGhidraDecompilerOsDir(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch
+): { osDir: string; binaryName: string } | undefined {
+  if (platform === 'darwin') {
+    return {
+      osDir: arch === 'arm64' ? 'mac_arm_64' : 'mac_x86_64',
+      binaryName: 'decompile',
+    };
+  }
+  if (platform === 'win32') {
+    return {
+      osDir: arch === 'arm64' ? 'win_arm_64' : 'win_x86_64',
+      binaryName: 'decompile.exe',
+    };
+  }
+  if (platform === 'linux') {
+    return {
+      osDir: arch === 'arm64' ? 'linux_arm_64' : 'linux_x86_64',
+      binaryName: 'decompile',
+    };
+  }
+  return undefined;
+}
+
+export interface MissingGhidraDecompilerDiagnostic {
+  osDir: string;
+  expectedPath: string;
+  buildHint: string;
+}
+
+/**
+ * Checks whether a Ghidra installation is missing its native C++ `decompile`
+ * executable for the current OS/architecture (e.g. official NSA `ghidra_12.2_PUBLIC.zip`
+ * ships `linux_x86_64` and `win_x86_64` but omits `mac_arm_64/decompile`).
+ */
+export function detectMissingGhidraDecompilerBinary(
+  ghidraHeadlessPath?: string,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+  existsFn: (p: string) => boolean = fsSync.existsSync
+): MissingGhidraDecompilerDiagnostic | undefined {
+  if (!ghidraHeadlessPath) return undefined;
+  const spec = resolveGhidraDecompilerOsDir(platform, arch);
+  if (!spec) return undefined;
+
+  const pathLib = platform === 'win32' ? path.win32 : path.posix;
+  const supportDir = pathLib.dirname(ghidraHeadlessPath);
+  if (pathLib.basename(supportDir).toLowerCase() !== 'support') {
+    return undefined;
+  }
+  const ghidraRoot = pathLib.dirname(supportDir);
+  const decompilerDir = pathLib.join(ghidraRoot, 'Ghidra', 'Features', 'Decompiler');
+  const osRoot = pathLib.join(decompilerDir, 'os');
+  if (!existsFn(osRoot)) {
+    return undefined;
+  }
+  const expectedPath = pathLib.join(osRoot, spec.osDir, spec.binaryName);
+  if (existsFn(expectedPath)) {
+    return undefined;
+  }
+
+  const cppDir = pathLib.join(decompilerDir, 'src', 'decompile', 'cpp');
+  const buildHint =
+    platform === 'darwin'
+      ? `Build native ${spec.osDir}/decompile from Ghidra's C++ sources: cd "${cppDir}" && make -j8 ghidra_opt CXX="clang++ -std=c++11" ARCH_TYPE="-arch ${arch}" ADDITIONAL_FLAGS="-w" && mkdir -p "${pathLib.dirname(expectedPath)}" && cp ghidra_opt "${expectedPath}"`
+      : `Ensure Ghidra native decompiler exists at "${expectedPath}" (run Ghidra's native decompiler build for ${spec.osDir}).`;
+
+  return {
+    osDir: spec.osDir,
+    expectedPath,
+    buildHint,
+  };
+}
+
 export function buildGhidraJavaEnv(
   javaPath?: string,
   baseEnv: NodeJS.ProcessEnv = process.env,

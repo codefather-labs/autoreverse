@@ -11,8 +11,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Always ranks `Contents/MacOS/<Executable>` (and `Info.plist` `CFBundleExecutable`) first ahead of `Contents/Frameworks/*`, `Updater`, and bundled runtime libraries (`libswift*.dylib`, `libc++*`, etc.), preventing large `.app` bundles like `Telegram.app` from dropping their main executable under the 5-binary cap.
 - **Homebrew Keg-Only JDK `JAVA_HOME` Propagation (`buildGhidraJavaEnv` in `src/core/native/ghidra-runner.ts`):**
   - Injects `JAVA_HOME` and prepends the detected JDK `bin/` directory to `PATH` when invoking Ghidra `analyzeHeadless`, so Homebrew keg-only `openjdk@21` works out-of-the-box on macOS without hitting Apple's `/usr/bin/java` stub.
-- **Giant-Binary Ghidra Heap Scaling:**
+- **Giant-Binary Ghidra Fast Analysis & Heap Scaling (`scripts/ghidra/ConfigureFastAnalysis.java`):**
   - Allows up to `4096M` Ghidra heap (bounded by 45% of available host RAM) for giant native binaries (>32 MB) instead of capping at `1536M`.
+  - Added `scripts/ghidra/ConfigureFastAnalysis.java` (`-preScript` for >8 MB binaries) disabling O(N²) decompiler-during-analysis passes (`Decompiler Switch Analysis`, `Decompiler Parameter ID`, `Aggressive Instruction Finder`, `Demangler GNU`, `Swift`) and skipped post-script DB struct mutations on >1,500-function binaries in `ExportDecompiledC.java` — cutting 259 MB `Telegram` Mach-O analysis+decompilation from >12 min timeout to ~2 minutes.
+- **Missing Native Ghidra Decompiler Diagnostic (`detectMissingGhidraDecompilerBinary`):**
+  - Detects when a Ghidra install finds functions (`totalEligibleFunctions > 0`) yet exports 0 because the native `Ghidra/Features/Decompiler/os/<osDir>/decompile` binary is missing (e.g., `mac_arm_64/decompile` omitted from NSA's `ghidra_12.2_PUBLIC.zip`) and surfaces an exact build hint.
 
 ## [0.5.1] - 2026-12-21
 

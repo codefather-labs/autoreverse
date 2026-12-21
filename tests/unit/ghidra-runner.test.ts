@@ -3,6 +3,7 @@ import { prioritizeDesktopBinaries } from '../../src/core/desktop/desktop-pipeli
 import {
   buildGhidraHeadlessArgs,
   buildGhidraJavaEnv,
+  detectMissingGhidraDecompilerBinary,
   generateCMakeLists,
   selectPreferredAbiLibraries,
 } from '../../src/core/native/ghidra-runner.js';
@@ -115,5 +116,51 @@ describe('GhidraRunner unit tests', () => {
 
     expect(ranked[0].fileName).toBe('Telegram');
     expect(ranked[ranked.length - 1].fileName).toMatch(/^libswift/);
+  });
+
+  it('includes -preScript ConfigureFastAnalysis.java before -postScript when requested', () => {
+    const args = buildGhidraHeadlessArgs({
+      projectDir: '/tmp/proj',
+      projectName: 'ar_telegram',
+      soPath: '/Applications/Telegram.app/Contents/MacOS/Telegram',
+      scriptDir: '/scripts/ghidra',
+      preScript: 'ConfigureFastAnalysis.java',
+      outputCPath: '/out/Telegram.c',
+      outputMetaJsonPath: '/out/Telegram.json',
+      analysisTimeoutPerFileSec: 120,
+      maxFunctions: 600,
+      decompileTimeBudgetSec: 90,
+    });
+    const preIdx = args.indexOf('-preScript');
+    const postIdx = args.indexOf('-postScript');
+    expect(preIdx).toBeGreaterThan(0);
+    expect(args[preIdx + 1]).toBe('ConfigureFastAnalysis.java');
+    expect(postIdx).toBeGreaterThan(preIdx);
+  });
+
+  it('detects missing mac_arm_64 native Ghidra decompiler binary and passes when win_x86_64 decompile.exe exists', () => {
+    const macDiag = detectMissingGhidraDecompilerBinary(
+      '/Users/admin/ghidra_12.2_PUBLIC/support/analyzeHeadless',
+      'darwin',
+      'arm64',
+      (p) => p === '/Users/admin/ghidra_12.2_PUBLIC/Ghidra/Features/Decompiler/os'
+    );
+    expect(macDiag).toBeDefined();
+    expect(macDiag?.osDir).toBe('mac_arm_64');
+    expect(macDiag?.expectedPath).toBe(
+      '/Users/admin/ghidra_12.2_PUBLIC/Ghidra/Features/Decompiler/os/mac_arm_64/decompile'
+    );
+    expect(macDiag?.buildHint).toContain('make -j8 ghidra_opt');
+
+    const winDiag = detectMissingGhidraDecompilerBinary(
+      'C:\\Users\\madwh\\ghidra_12.2_PUBLIC\\support\\analyzeHeadless.bat',
+      'win32',
+      'x64',
+      (p) =>
+        p === 'C:\\Users\\madwh\\ghidra_12.2_PUBLIC\\Ghidra\\Features\\Decompiler\\os' ||
+        p ===
+          'C:\\Users\\madwh\\ghidra_12.2_PUBLIC\\Ghidra\\Features\\Decompiler\\os\\win_x86_64\\decompile.exe'
+    );
+    expect(winDiag).toBeUndefined();
   });
 });

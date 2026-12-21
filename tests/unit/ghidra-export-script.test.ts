@@ -17,5 +17,17 @@ describe('ExportDecompiledC.java Ghidra 12.x fidelity contract', () => {
     expect(src).toContain('HighFunctionDBUtil.updateDBVariable');
     expect(src).toContain('typedef int8_t sbyte;');
     expect(src).toContain('Recovered Struct Definitions');
+    expect(src).toContain('totalEligible <= 1500');
+  });
+
+  it('ships ConfigureFastAnalysis.java preScript to disable O(N^2) analyzers on giant (>8 MB) binaries', async () => {
+    const fastPath = path.resolve(process.cwd(), 'scripts', 'ghidra', 'ConfigureFastAnalysis.java');
+    const src = await fs.readFile(fastPath, 'utf8');
+
+    expect(src).toContain('class ConfigureFastAnalysis extends GhidraScript');
+    expect(src).toContain('Decompiler Switch Analysis');
+    expect(src).toContain('Decompiler Parameter ID');
+    expect(src).toContain('Demangler GNU');
+    expect(src).toContain('analysisOpts.setBoolean(name, false)');
   });
 });

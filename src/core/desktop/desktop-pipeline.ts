@@ -15,6 +15,7 @@ import { emitPipelineCallback } from '../debug/callback-client.js';
 import {
   buildGhidraHeadlessArgs,
   buildGhidraJavaEnv,
+  detectMissingGhidraDecompilerBinary,
   resolveDefaultGhidraScriptDir,
   type DecompiledNativeFunctionMeta,
 } from '../native/ghidra-runner.js';
@@ -580,10 +581,20 @@ export async function runDesktopReversePipeline(
         if (fsSync.existsSync(outputMetaJsonPath)) {
           const meta = JSON.parse(await fs.readFile(outputMetaJsonPath, 'utf8')) as {
             language?: string;
+            totalEligibleFunctions?: number;
+            functionCount?: number;
             functions?: DecompiledNativeFunctionMeta[];
           };
           nativeItem.ghidraLanguage = meta.language;
           nativeItem.decompiledFunctions = meta.functions ?? [];
+          if ((meta.totalEligibleFunctions ?? 0) > 0 && nativeItem.decompiledFunctions.length === 0) {
+            const missingDecomp = detectMissingGhidraDecompilerBinary(ghidraPath);
+            if (missingDecomp) {
+              const diag = `Ghidra found ${meta.totalEligibleFunctions} functions in ${binary.fileName} but decompiled 0 because native decompiler binary is missing at ${missingDecomp.expectedPath}. ${missingDecomp.buildHint}`;
+              log(diag);
+              warnings.push(diag);
+            }
+          }
         }
       } catch (err) {
         if (isCancelledError(err) || options.signal?.aborted) {
