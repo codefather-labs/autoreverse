@@ -118,7 +118,7 @@ describe('standalone packaged CLI + GUI dispatch and multi-OS packaging config',
       };
     };
 
-    expect(pkg.version).toBe('0.5.1');
+    expect(pkg.version).toBe('0.5.2');
     expect(pkg.build?.afterPack).toBe('scripts/mac/after-pack.cjs');
     const req = createRequire(import.meta.url);
     const afterPackFn = req('../scripts/mac/after-pack.cjs') as (ctx: {

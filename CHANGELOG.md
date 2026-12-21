@@ -4,6 +4,16 @@ All notable changes to **AutoReverse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2026-12-21
+
+### Fixed
+- **macOS `.app` Main-Binary Prioritization (`prioritizeDesktopBinaries` in `src/core/desktop/desktop-pipeline.ts`):**
+  - Always ranks `Contents/MacOS/<Executable>` (and `Info.plist` `CFBundleExecutable`) first ahead of `Contents/Frameworks/*`, `Updater`, and bundled runtime libraries (`libswift*.dylib`, `libc++*`, etc.), preventing large `.app` bundles like `Telegram.app` from dropping their main executable under the 5-binary cap.
+- **Homebrew Keg-Only JDK `JAVA_HOME` Propagation (`buildGhidraJavaEnv` in `src/core/native/ghidra-runner.ts`):**
+  - Injects `JAVA_HOME` and prepends the detected JDK `bin/` directory to `PATH` when invoking Ghidra `analyzeHeadless`, so Homebrew keg-only `openjdk@21` works out-of-the-box on macOS without hitting Apple's `/usr/bin/java` stub.
+- **Giant-Binary Ghidra Heap Scaling:**
+  - Allows up to `4096M` Ghidra heap (bounded by 45% of available host RAM) for giant native binaries (>32 MB) instead of capping at `1536M`.
+
 ## [0.5.1] - 2026-12-21
 
 ### Fixed

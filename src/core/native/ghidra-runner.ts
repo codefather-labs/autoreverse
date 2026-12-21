@@ -141,6 +141,27 @@ export function generateCMakeLists(
   return lines.join('\n');
 }
 
+export function buildGhidraJavaEnv(
+  javaPath?: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): Record<string, string> {
+  if (!javaPath) return {};
+  const pathLib = platform === 'win32' ? path.win32 : path.posix;
+  const binDir = pathLib.dirname(javaPath);
+  const env: Record<string, string> = {};
+  if (pathLib.basename(binDir).toLowerCase() === 'bin') {
+    env.JAVA_HOME = pathLib.dirname(binDir);
+  }
+  const delimiter = platform === 'win32' ? ';' : ':';
+  const existingPath = baseEnv.PATH || baseEnv.Path || '';
+  const segments = existingPath.split(delimiter).filter(Boolean);
+  if (segments[0] !== binDir) {
+    env.PATH = existingPath ? `${binDir}${delimiter}${existingPath}` : binDir;
+  }
+  return env;
+}
+
 export function resolveDefaultGhidraScriptDir(): string {
   const candidates: string[] = [];
   if (process.env.AUTOREVERSE_RESOURCES_PATH) {
@@ -190,10 +211,19 @@ export async function runNativeAnalysisAndDecompile(
   }
 
   let ghidraPath = options.ghidraHeadlessPath;
-  if (options.decompileWithGhidra !== false && !ghidraPath) {
+  let ghidraJavaEnv: Record<string, string> = {};
+  if (options.decompileWithGhidra !== false) {
     const tm = new ToolManager();
-    const ghidraStatus = await tm.detectGhidra();
-    ghidraPath = ghidraStatus.path;
+    if (!ghidraPath) {
+      const ghidraStatus = await tm.detectGhidra();
+      ghidraPath = ghidraStatus.path;
+    }
+    if (ghidraPath) {
+      const javaStatus = await tm.detectJavaTool('java', ['-version']);
+      if (javaStatus.available && javaStatus.path) {
+        ghidraJavaEnv = buildGhidraJavaEnv(javaStatus.path);
+      }
+    }
   }
 
   const cppDir = path.join(path.resolve(options.outputDir), 'app', 'src', 'main', 'cpp');
@@ -286,6 +316,7 @@ export async function runNativeAnalysisAndDecompile(
           timeoutMs: options.timeoutMs ?? 5 * 60 * 1000,
           signal: options.signal,
           env: {
+            ...ghidraJavaEnv,
             GHIDRA_HEADLESS_MAXMEM: `${memLimits.ghidraMaxHeapMb}M`,
           },
           onStdoutLine: (line) => {

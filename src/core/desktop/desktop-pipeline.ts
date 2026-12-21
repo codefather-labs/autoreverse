@@ -14,6 +14,7 @@ import {
 import { emitPipelineCallback } from '../debug/callback-client.js';
 import {
   buildGhidraHeadlessArgs,
+  buildGhidraJavaEnv,
   resolveDefaultGhidraScriptDir,
   type DecompiledNativeFunctionMeta,
 } from '../native/ghidra-runner.js';
@@ -135,6 +136,79 @@ export interface DesktopPipelineOptions {
 }
 
 const TOTAL_STAGES = 5;
+
+const SYSTEM_RUNTIME_LIB_PATTERN =
+  /^(?:libswift.*|libc\+\+.*|libstdc\+\+.*|libclang_rt.*|libobjc.*|libsystem.*|vcruntime.*|msvcp.*|ucrtbase.*|api-ms-win-.*)$/i;
+
+const HELPER_OR_UPDATER_PATTERN =
+  /(?:^|[\s._-])(?:updater|sparkle|crashpad|squirrel|autoupdate|helper)(?:$|[\s._-])/i;
+
+/**
+ * Prioritizes discovered native binaries so the main application executable
+ * (e.g. `Contents/MacOS/Telegram`) always ranks ahead of bundled runtime dylibs
+ * (`Contents/Frameworks/libswift*.dylib`) and helper/updater binaries.
+ */
+export function prioritizeDesktopBinaries(
+  binaries: DiscoveredNativeBinary[],
+  inspection?: {
+    displayName?: string;
+    platform?: TargetPlatform;
+    macosApp?: {
+      mainExecutablePath?: string;
+      plist?: { executable?: string };
+    };
+  }
+): DiscoveredNativeBinary[] {
+  const mainExecPath = inspection?.macosApp?.mainExecutablePath?.replace(/\\/g, '/').toLowerCase();
+  const bundleExec = inspection?.macosApp?.plist?.executable?.trim().toLowerCase();
+  const displayLower = inspection?.displayName?.trim().toLowerCase();
+
+  const scoreBinary = (bin: DiscoveredNativeBinary): number => {
+    const normalizedPath = bin.filePath.replace(/\\/g, '/');
+    const lowerPath = normalizedPath.toLowerCase();
+    const lowerName = bin.fileName.toLowerCase();
+    const baseNoExt = lowerName.replace(/\.(exe|dll|so|dylib|appimage|bin)$/i, '');
+    let score = 0;
+
+    if (mainExecPath && lowerPath === mainExecPath) {
+      score += 2000;
+    }
+    if (/\/Contents\/MacOS\/[^/]+$/i.test(normalizedPath)) {
+      score += 1000;
+    }
+    if (bundleExec && (lowerName === bundleExec || baseNoExt === bundleExec)) {
+      score += 600;
+    } else if (displayLower && (lowerName === displayLower || baseNoExt === displayLower)) {
+      score += 350;
+    }
+
+    if (bin.format === 'macho' || bin.format === 'pe-exe' || bin.format === 'elf-exe') {
+      score += 200;
+    } else if (bin.isDotNet) {
+      score += 150;
+    } else {
+      score += 20;
+    }
+
+    if (SYSTEM_RUNTIME_LIB_PATTERN.test(lowerName)) {
+      score -= 600;
+    }
+    if (/\/Contents\/(?:Frameworks|PlugIns|XPCServices)\//i.test(normalizedPath)) {
+      score -= 180;
+    }
+    if (HELPER_OR_UPDATER_PATTERN.test(baseNoExt)) {
+      score -= 220;
+    }
+    return score;
+  };
+
+  return [...binaries].sort((a, b) => {
+    const diff = scoreBinary(b) - scoreBinary(a);
+    if (diff !== 0) return diff;
+    if (b.sizeBytes !== a.sizeBytes) return b.sizeBytes - a.sizeBytes;
+    return a.filePath.localeCompare(b.filePath);
+  });
+}
 
 function sanitizeTargetBaseName(fileName: string): string {
   const withoutExt = fileName.replace(/\.(exe|dll|so|dylib|appimage|bin)$/i, '');
@@ -323,12 +397,19 @@ export async function runDesktopReversePipeline(
   const scriptDir = options.ghidraScriptDir ?? resolveDefaultGhidraScriptDir();
 
   let ghidraPath = options.ghidraHeadlessPath;
+  let ghidraJavaEnv: Record<string, string> = {};
   let ilspyPath = options.ilspycmdPath;
   if (unpacked.nativeBinaries.length > 0) {
     const tm = new ToolManager();
     if (options.decompileWithGhidra !== false && !ghidraPath) {
       const gh = await tm.detectGhidra();
       ghidraPath = gh.path;
+    }
+    if (options.decompileWithGhidra !== false && ghidraPath) {
+      const javaStatus = await tm.detectJavaTool('java', ['-version']);
+      if (javaStatus.available && javaStatus.path) {
+        ghidraJavaEnv = buildGhidraJavaEnv(javaStatus.path);
+      }
     }
     if (!ilspyPath && unpacked.nativeBinaries.some((b) => b.isDotNet)) {
       const il = await tm.detectIlspy();
@@ -347,10 +428,11 @@ export async function runDesktopReversePipeline(
   }> = [];
   const usedBaseNames = new Set<string>();
 
-  const selectedBinaries = unpacked.nativeBinaries.slice(0, maxNative);
-  if (unpacked.nativeBinaries.length > maxNative) {
+  const prioritizedBinaries = prioritizeDesktopBinaries(unpacked.nativeBinaries, inspection);
+  const selectedBinaries = prioritizedBinaries.slice(0, maxNative);
+  if (prioritizedBinaries.length > maxNative) {
     warnings.push(
-      `Container includes ${unpacked.nativeBinaries.length} native binaries; decompiling top ${maxNative} targets.`
+      `Container includes ${prioritizedBinaries.length} native binaries; decompiling top ${maxNative} prioritized targets (${selectedBinaries.map((b) => b.fileName).join(', ')}).`
     );
   }
 
@@ -421,16 +503,30 @@ export async function runDesktopReversePipeline(
           pct,
           `Ghidra decompiling ${i + 1}/${selectedBinaries.length}: ${binary.fileName}`
         );
-        log(
-          `Running Ghidra Headless (${i + 1}/${selectedBinaries.length}, heap ${memLimits.ghidraMaxHeapMb}M) on ${binary.fileName}...`
-        );
-
         const binStat = await fs.stat(binary.filePath);
-        const isHugeBinary = binStat.size > 8 * 1024 * 1024;
-        const isMediumBinary = !isHugeBinary && binStat.size > 2 * 1024 * 1024;
-        const analysisTimeoutPerFileSec = isHugeBinary ? 75 : isMediumBinary ? 120 : undefined;
-        const maxFunctions = isHugeBinary ? 600 : isMediumBinary ? 1500 : undefined;
-        const decompileTimeBudgetSec = isHugeBinary ? 90 : isMediumBinary ? 150 : undefined;
+        const isGiantBinary = binStat.size > 32 * 1024 * 1024;
+        const isHugeBinary = !isGiantBinary && binStat.size > 8 * 1024 * 1024;
+        const isMediumBinary = !isGiantBinary && !isHugeBinary && binStat.size > 2 * 1024 * 1024;
+        const ghidraHeapMb = isGiantBinary
+          ? Math.max(
+              memLimits.ghidraMaxHeapMb,
+              Math.min(4096, Math.floor(memLimits.availableRamMb * 0.45))
+            )
+          : memLimits.ghidraMaxHeapMb;
+        const analysisTimeoutPerFileSec = isGiantBinary
+          ? 120
+          : isHugeBinary
+            ? 75
+            : isMediumBinary
+              ? 120
+              : undefined;
+        const maxFunctions = isGiantBinary || isHugeBinary ? 600 : isMediumBinary ? 1500 : undefined;
+        const decompileTimeBudgetSec =
+          isGiantBinary || isHugeBinary ? 90 : isMediumBinary ? 150 : undefined;
+
+        log(
+          `Running Ghidra Headless (${i + 1}/${selectedBinaries.length}, heap ${ghidraHeapMb}M, ${(binStat.size / (1024 * 1024)).toFixed(1)} MB) on ${binary.fileName}...`
+        );
 
         const args = buildGhidraHeadlessArgs({
           projectDir: tempProjDir,
@@ -445,10 +541,11 @@ export async function runDesktopReversePipeline(
         });
 
         await runner(ghidraPath, args, {
-          timeoutMs: options.timeoutMs ?? 8 * 60 * 1000,
+          timeoutMs: options.timeoutMs ?? (isGiantBinary ? 12 * 60 * 1000 : 8 * 60 * 1000),
           signal: options.signal,
           env: {
-            GHIDRA_HEADLESS_MAXMEM: `${memLimits.ghidraMaxHeapMb}M`,
+            ...ghidraJavaEnv,
+            GHIDRA_HEADLESS_MAXMEM: `${ghidraHeapMb}M`,
           },
           onStdoutLine: (line) => {
             if (/INFO\s+(AutoReverse|ANALYZING|IMPORTING|REPORT)/i.test(line)) {
@@ -491,7 +588,9 @@ export async function runDesktopReversePipeline(
         await fs.rm(tempProjDir, { recursive: true, force: true });
       }
     } else if (options.decompileWithGhidra !== false && !ghidraPath) {
-      warnings.push(`Ghidra Headless not found; skipping native C decompilation for ${binary.fileName}`);
+      const msg = `Ghidra Headless not found; skipping native C decompilation for ${binary.fileName} (install Ghidra 12+ and JDK 21+ to decompile native binaries).`;
+      log(msg);
+      warnings.push(msg);
     }
 
     nativeResults.push(nativeItem);
