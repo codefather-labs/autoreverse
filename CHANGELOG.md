@@ -4,7 +4,7 @@ All notable changes to **AutoReverse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-21
 
 ### Added
 - **Cross-Platform Workspace Rebuilder (`autoreverse rebuild <workspaceDir>` in `src/core/desktop/rebuilder.ts`):**
@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Enables Ghidra's `Decompiler Parameter ID` analyzer on binaries `<= 2 MB` (while preserving `ConfigureFastAnalysis.java` on `> 8 MB` giant binaries).
 - **Telegram Desktop MTProto Core Benchmark (`test-corpus-telegram/mtproto_ige_bench.c`):**
   - Portable C11 benchmark derived from `telegramdesktop/tdesktop` (`mtproto_auth_key.cpp`: IGE block chaining, `XorBytes`, `AddToCounter`, SHA-256 `msg_key`/`auth_key_id`, TL framing + CRC32).
+  - Verified live native 255.5 MB Windows PE64 `Telegram.exe` reverse (245.5s, 286,154 functions discovered, 600 decompiled across 11 modular C files, 54 KB `include/Telegram.h` passing MSVC `cl.exe /Zs` with 0 errors/0 warnings, 3,719 AST symbols, statement-level 1:1 match to `tdesktop` `rnnoise_create`/`ANGLEGetDisplayPlatform`).
 
 ### Fixed
 - **Ghidra Decompiled C Compilability (`scripts/ghidra/ExportDecompiledC.java`, `src/core/desktop/c-deobfuscator.ts`):**

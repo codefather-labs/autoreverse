@@ -1,6 +1,6 @@
 {
   "name": "autoreverse",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Deterministic multi-platform reverse-engineering studio for Android APK, Linux, Windows, macOS, and Electron applications",
   "author": "Vladislav Benkovskiy <vladyslav@codefather.dev>",
   "license": "MIT",

@@ -112,14 +112,26 @@ describe('standalone packaged CLI + GUI dispatch and multi-OS packaging config',
       scripts?: Record<string, string>;
       build?: {
         afterPack?: string;
+        extraResources?: Array<{ from: string; to: string; filter?: string[] }>;
         win?: { icon?: string; target?: Array<{ target: string }> };
         mac?: { icon?: string; target?: Array<{ target: string }> };
         nsis?: { oneClick?: boolean };
       };
     };
 
-    expect(pkg.version).toBe('0.5.2');
+    expect(pkg.version).toBe('0.6.0');
     expect(pkg.build?.afterPack).toBe('scripts/mac/after-pack.cjs');
+    const ghidraRes = pkg.build?.extraResources?.find((r) => r.from === 'scripts/ghidra');
+    expect(ghidraRes?.filter).toEqual(
+      expect.arrayContaining([
+        'ExportDecompiledC.java',
+        'ConfigureFastAnalysis.java',
+        'ConfigureAccurateAnalysis.java',
+      ])
+    );
+    expect(
+      extractCliArgs(['/app/AutoReverse', 'rebuild', '/tmp/ws', '--json'], { isPackaged: true })
+    ).toEqual(['rebuild', '/tmp/ws', '--json']);
     const req = createRequire(import.meta.url);
     const afterPackFn = req('../scripts/mac/after-pack.cjs') as (ctx: {
       electronPlatformName: string;
